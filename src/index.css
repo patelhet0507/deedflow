@@ -26,6 +26,23 @@
   }
 }
 
+@keyframes deedflow-indeterminate {
+  0% {
+    transform: translateX(-100%) scaleX(0.35);
+  }
+  50% {
+    transform: translateX(35%) scaleX(0.6);
+  }
+  100% {
+    transform: translateX(120%) scaleX(0.35);
+  }
+}
+
+.deedflow-loading-bar {
+  animation: deedflow-indeterminate 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  transform-origin: left center;
+}
+
 @media print {
   .no-print {
     display: none !important;

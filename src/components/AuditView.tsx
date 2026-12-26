@@ -9,6 +9,7 @@ export function AuditView() {
   const [logs, setLogs] = useState<any[]>([]);
   const [q, setQ] = useState('');
   const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = async (query: string) => {
@@ -31,6 +32,7 @@ export function AuditView() {
   }, []);
 
   const handleExport = async () => {
+    setExporting(true);
     try {
       const res = await authFetch('/api/v1/reports/complete-audit?format=csv');
       if (!res.ok) throw new Error('Export failed.');
@@ -46,6 +48,8 @@ export function AuditView() {
       URL.revokeObjectURL(url);
     } catch (err: any) {
       setError(err.message);
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -88,10 +92,11 @@ export function AuditView() {
           <button
             type="button"
             onClick={handleExport}
-            className="h-9 px-3.5 text-xs font-medium text-white bg-[#1E3A5F] rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            disabled={exporting}
+            className="h-9 px-3.5 text-xs font-medium text-white bg-[#1E3A5F] rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Export CSV</span>
+            <span>{exporting ? 'Exporting...' : 'Export CSV'}</span>
           </button>
         </div>
       </div>

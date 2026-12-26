@@ -10,6 +10,7 @@ export function ReportsView() {
   const [report, setReport] = useState<{ title: string; columns: string[]; rows: Record<string, unknown>[] } | null>(null);
   const [filterText, setFilterText] = useState('');
   const [loading, setLoading] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const reportCacheRef = React.useRef<Partial<Record<ReportKey, { title: string; columns: string[]; rows: Record<string, unknown>[] }>>>({});
@@ -43,6 +44,7 @@ export function ReportsView() {
   }, [selectedKey]);
 
   const handleDownloadCsv = async () => {
+    setDownloading(true);
     try {
       const res = await authFetch(`/api/v1/reports/${selectedKey}?format=csv`);
       if (!res.ok) throw new Error('CSV export failed.');
@@ -58,6 +60,8 @@ export function ReportsView() {
       URL.revokeObjectURL(url);
     } catch (err: any) {
       setError(err.message);
+    } finally {
+      setDownloading(false);
     }
   };
 
@@ -77,10 +81,11 @@ export function ReportsView() {
         <button
           type="button"
           onClick={handleDownloadCsv}
-          className="px-3.5 py-2 text-xs font-medium text-white bg-[#1E3A5F] hover:bg-[#152C49] rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          disabled={downloading}
+          className="px-3.5 py-2 text-xs font-medium text-white bg-[#1E3A5F] hover:bg-[#152C49] rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
         >
           <Download className="w-3.5 h-3.5" />
-          <span>Download CSV</span>
+          <span>{downloading ? 'Downloading...' : 'Download CSV'}</span>
         </button>
       </div>
 

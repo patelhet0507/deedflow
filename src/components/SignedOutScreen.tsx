@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ShieldCheck, FileCheck2, Scale, Landmark, Mail, Lock, CheckCircle2, Clock } from 'lucide-react';
 import { GLOSSARY } from '../shared/glossary.ts';
 import { FieldTip, TermHelp } from './HelpTooltip.tsx';
+import { NoticeModal } from './ui.tsx';
 
 export interface VerifiedInviteInfo {
   email: string;
@@ -163,9 +164,19 @@ export function SignedOutScreen({
           <div className="lg:col-span-5 flex items-center order-1 lg:order-2">
             <div className="w-full bg-white border border-slate-200 rounded-lg p-6 sm:p-7">
               {inviteLoading ? (
-                <div className="py-10 text-center space-y-2">
-                  <div className="text-sm font-semibold text-slate-900">Verifying your invitation...</div>
-                  <p className="text-xs text-slate-500">Checking your secure single-use login link.</p>
+                <div className="space-y-4 animate-pulse py-2" aria-label="Verifying your invitation">
+                  <div className="h-3.5 w-32 bg-emerald-100 rounded" />
+                  <div className="h-5 w-48 bg-slate-200 rounded" />
+                  <div className="space-y-1.5">
+                    <div className="h-3 w-full bg-slate-100 rounded" />
+                    <div className="h-3 w-4/5 bg-slate-100 rounded" />
+                  </div>
+                  <div className="h-9 w-full bg-amber-50 border border-amber-100 rounded-md" />
+                  <div className="space-y-3 pt-2">
+                    <div className="h-10 w-full bg-slate-100 rounded-md" />
+                    <div className="h-10 w-full bg-slate-100 rounded-md" />
+                    <div className="h-10 w-full bg-slate-200 rounded-md" />
+                  </div>
                 </div>
               ) : inviteInfo ? (
                 <>
@@ -181,12 +192,6 @@ export function SignedOutScreen({
                     <div className="mt-3 flex items-center gap-1.5 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
                       <Clock className="w-3.5 h-3.5 shrink-0" />
                       <span>Single-use link expires {formattedExpiry}</span>
-                    </div>
-                  )}
-
-                  {displayedError && (
-                    <div className="mt-4 px-3 py-2.5 text-xs bg-red-50 border border-red-200 text-red-700 rounded-md">
-                      {displayedError}
                     </div>
                   )}
 
@@ -273,18 +278,6 @@ export function SignedOutScreen({
                   <p className="mt-1 text-xs text-slate-500 leading-relaxed">
                     Invite-only access. Sign in with the email invited by your Super Admin.
                   </p>
-
-                  {displayedError && (
-                    <div className="mt-4 px-3 py-2.5 text-xs bg-red-50 border border-red-200 text-red-700 rounded-md">
-                      {displayedError}
-                    </div>
-                  )}
-
-                  {successNotice && (
-                    <div className="mt-4 px-3 py-2.5 text-xs bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-md">
-                      {successNotice}
-                    </div>
-                  )}
 
                   <form onSubmit={handleSignInSubmit} className="mt-5 space-y-3">
                     <div>
@@ -384,6 +377,27 @@ export function SignedOutScreen({
         <span>DeedFlow</span>
         <span>Invite-only access · Role-based security · Permanent history</span>
       </footer>
+
+      {displayedError && (
+        <NoticeModal
+          tone="error"
+          title={inviteError ? 'Invitation Link Issue' : 'Sign-In Error'}
+          message={displayedError}
+          onClose={() => {
+            setLocalError(null);
+            onClearNotice();
+          }}
+        />
+      )}
+
+      {!displayedError && successNotice && (
+        <NoticeModal
+          tone="success"
+          title="Email Sent"
+          message={successNotice}
+          onClose={onClearNotice}
+        />
+      )}
     </div>
   );
 }

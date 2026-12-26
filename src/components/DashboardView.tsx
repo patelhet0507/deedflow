@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { ArrowRight, Plus } from 'lucide-react';
-import { InfoHint, KpiMetric, LoadingRows, StatusText, TermHelp } from './ui.tsx';
+import { DashboardSkeleton, InfoHint, KpiMetric, StatusText, TermHelp } from './ui.tsx';
 import { formatDate } from '../shared/types.ts';
 import { GLOSSARY } from '../shared/glossary.ts';
 
@@ -37,16 +37,7 @@ export function DashboardView({
   }, [data, selectedProjectId, filterMode]);
 
   if (loading || !data) {
-    return (
-      <div className="space-y-6">
-        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <div key={i} className="h-20 bg-white border border-slate-200 rounded-lg animate-pulse" />
-          ))}
-        </div>
-        <LoadingRows rows={6} />
-      </div>
-    );
+    return <DashboardSkeleton />;
   }
 
   const u = data.unitSummary;

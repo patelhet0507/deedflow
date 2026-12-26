@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { formatINR } from '../shared/types.ts';
-import { KpiMetric, LoadingRows } from './ui.tsx';
+import { FinancialSkeleton, KpiMetric } from './ui.tsx';
 import { GLOSSARY } from '../shared/glossary.ts';
 
 export function FinancialDashboardView({
@@ -16,7 +16,7 @@ export function FinancialDashboardView({
   const [selectedCode, setSelectedCode] = useState<string | null>(null);
 
   if (loading || !data) {
-    return <LoadingRows rows={6} />;
+    return <FinancialSkeleton />;
   }
 
   const fd = data.financialDashboard;

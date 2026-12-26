@@ -37,7 +37,7 @@ import {
   type WorkflowDefinitionSpec,
 } from '../shared/workflowEngine.ts';
 import { GLOSSARY } from '../shared/glossary.ts';
-import { AlertBanner, FieldTip, InfoHint, LoadingRows, Modal, TermHelp } from './ui.tsx';
+import { AlertBanner, FieldTip, InfoHint, Modal, TermHelp, WorkflowDesignerSkeleton } from './ui.tsx';
 
 interface WorkflowTemplateRow {
   id: string;
@@ -470,7 +470,7 @@ export function WorkflowDesignerView({
   };
 
   if (loading && !activeFlows) {
-    return <LoadingRows rows={6} />;
+    return <WorkflowDesignerSkeleton />;
   }
 
   return (

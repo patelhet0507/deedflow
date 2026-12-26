@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { PenTool, Trash2, Upload } from 'lucide-react';
 import { InfoHint } from './HelpTooltip';
 import { GLOSSARY } from '../shared/glossary';
+import { NoticeModal } from './ui.tsx';
 
 const MAX_W = 480;
 const MAX_H = 160;
@@ -260,7 +261,12 @@ export function ESignUploader({
       ) : null}
 
       {error ? (
-        <p className="text-[11px] font-medium text-rose-700">{error}</p>
+        <NoticeModal
+          tone="error"
+          title="Signature Upload Error"
+          message={error}
+          onClose={() => setError('')}
+        />
       ) : null}
     </div>
   );

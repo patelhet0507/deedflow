@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowRight } from 'lucide-react';
-import { EmptyState, InfoHint, LoadingRows, StatusText } from './ui.tsx';
+import { EmptyState, InfoHint, StatusText, TasksSkeleton } from './ui.tsx';
 import { ROLE_TITLES, type RoleCode } from '../shared/types.ts';
 import { GLOSSARY } from '../shared/glossary.ts';
 
@@ -20,6 +20,10 @@ export function TasksView({
   const [tab, setTab] = useState<'MY' | 'OTHERS'>('MY');
   const rows = tab === 'MY' ? myTasks : pendingWithOthers;
   const roleLabel = effectiveRoles.map((r) => ROLE_TITLES[r] ?? r).join(', ');
+
+  if (loading) {
+    return <TasksSkeleton />;
+  }
 
   return (
     <div className="space-y-5">
@@ -53,9 +57,7 @@ export function TasksView({
         </div>
       </div>
 
-      {loading ? (
-        <LoadingRows rows={5} />
-      ) : rows.length === 0 ? (
+      {rows.length === 0 ? (
         <EmptyState
           title={tab === 'MY' ? 'Your task queue is clear' : 'No tasks pending elsewhere'}
           description={

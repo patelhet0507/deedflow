@@ -37,7 +37,16 @@ import { AdminView } from './components/AdminView.tsx';
 import { NotificationsDrawer } from './components/NotificationsDrawer.tsx';
 import { WorkflowDesignerView } from './components/WorkflowDesignerView.tsx';
 import { ESignUploader } from './components/ESignUploader.tsx';
-import { AlertBanner, FieldTip, LoadingRows, Modal } from './components/ui.tsx';
+import {
+  AppShellSkeleton,
+  FieldTip,
+  LoadingRows,
+  Modal,
+  NoticeModal,
+  TopLoadingBar,
+  TransactionDetailSkeleton,
+} from './components/ui.tsx';
+import { trackLoading, useGlobalLoading } from './lib/loadingTracker.ts';
 import { GLOSSARY } from './shared/glossary.ts';
 
 type ActiveView = 'DASHBOARD' | 'TASKS' | 'FINANCIAL' | 'REPORTS' | 'AUDIT' | 'WORKFLOW_FLOWS' | 'ADMIN' | 'TRANSACTION';
@@ -68,6 +77,7 @@ export default function App() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<any[] | null>(null);
+  const [searchBusy, setSearchBusy] = useState(false);
   const [newAllocOpen, setNewAllocOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [esignModalOpen, setEsignModalOpen] = useState(false);
@@ -76,6 +86,7 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [loadingData, setLoadingData] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
+  const isApiLoading = useGlobalLoading();
 
   const loadWorkspace = useCallback(async () => {
     setLoadingData(true);
@@ -114,12 +125,34 @@ export default function App() {
         const detail = serverMsg || (rawText ? rawText.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140) : '');
         throw new Error(detail ? `${detail} (${statusHint})` : `Unable to load workspace profile (${statusHint}).`);
       }
-      if (mastersRes.ok) setMasters(await mastersRes.json());
-      if (dashRes.ok) setDashboard(await dashRes.json());
-      if (tasksRes.ok) setTasksData(await tasksRes.json());
+      const partialErrors: string[] = [];
+      if (mastersRes.ok) {
+        setMasters(await mastersRes.json());
+      } else {
+        const ej = await mastersRes.json().catch(() => null);
+        partialErrors.push(ej?.error?.message ?? `Failed to load masters (HTTP ${mastersRes.status}).`);
+      }
+      if (dashRes.ok) {
+        setDashboard(await dashRes.json());
+      } else {
+        const ej = await dashRes.json().catch(() => null);
+        partialErrors.push(ej?.error?.message ?? `Failed to load dashboard (HTTP ${dashRes.status}).`);
+      }
+      if (tasksRes.ok) {
+        setTasksData(await tasksRes.json());
+      } else {
+        const ej = await tasksRes.json().catch(() => null);
+        partialErrors.push(ej?.error?.message ?? `Failed to load tasks (HTTP ${tasksRes.status}).`);
+      }
       if (notifRes.ok) {
         const nj = await notifRes.json();
         setNotificationsList(nj.notifications ?? []);
+      } else {
+        const ej = await notifRes.json().catch(() => null);
+        partialErrors.push(ej?.error?.message ?? `Failed to load notifications (HTTP ${notifRes.status}).`);
+      }
+      if (partialErrors.length > 0) {
+        setGlobalError(partialErrors[0]);
       }
     } catch (err: any) {
       setGlobalError(err.message ?? 'Failed to sync workspace.');
@@ -160,7 +193,7 @@ export default function App() {
     setInviteToken(token);
     setInviteLoading(true);
     setInviteError(null);
-    fetch(`/api/v1/auth/invite/verify?token=${encodeURIComponent(token)}`, { cache: 'no-store' })
+    trackLoading(fetch(`/api/v1/auth/invite/verify?token=${encodeURIComponent(token)}`, { cache: 'no-store' }))
       .then(async (res) => {
         const json = await res.json().catch(() => null);
         if (!res.ok || !json?.valid) {
@@ -273,11 +306,13 @@ export default function App() {
     setAuthNotice(null);
     setAuthSuccess(null);
     try {
-      const acceptRes = await fetch('/api/v1/auth/invite/accept', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: inviteToken, password }),
-      });
+      const acceptRes = await trackLoading(
+        fetch('/api/v1/auth/invite/accept', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: inviteToken, password }),
+        })
+      );
       const acceptJson = await acceptRes.json().catch(() => null);
       if (!acceptRes.ok) {
         throw new Error(acceptJson?.error?.message ?? 'This invitation link is invalid, already used, or expired.');
@@ -371,14 +406,17 @@ export default function App() {
       setSearchResults(null);
       return;
     }
+    setSearchBusy(true);
     try {
       const res = await authFetch(`/api/v1/transactions?q=${encodeURIComponent(q)}`);
-      if (res.ok) {
-        const json = await res.json();
-        setSearchResults(json.transactions ?? []);
-      }
-    } catch {
-      setSearchResults([]);
+      const json = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(json?.error?.message ?? 'Search failed.');
+      setSearchResults(json?.transactions ?? []);
+    } catch (err: any) {
+      setGlobalError(err?.message ?? 'Unable to complete search.');
+      setSearchResults(null);
+    } finally {
+      setSearchBusy(false);
     }
   };
 
@@ -389,50 +427,61 @@ export default function App() {
   }, [me, activeView]);
 
   const handleMarkRead = async (id: string) => {
-    await authFetch(`/api/v1/notifications/${id}/read`, { method: 'POST' });
-    setNotificationsList((prev) => prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)));
-    setUnreadCount((c) => Math.max(0, c - 1));
+    try {
+      const res = await authFetch(`/api/v1/notifications/${id}/read`, { method: 'POST' });
+      if (!res.ok) throw new Error('Unable to mark notification as read.');
+      setNotificationsList((prev) => prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)));
+      setUnreadCount((c) => Math.max(0, c - 1));
+    } catch (err: any) {
+      setGlobalError(err?.message ?? 'Unable to mark notification as read.');
+    }
   };
 
   const handleMarkAllRead = async () => {
-    await authFetch('/api/v1/notifications/read-all', { method: 'POST' });
-    setNotificationsList((prev) => prev.map((n) => ({ ...n, isRead: true })));
-    setUnreadCount(0);
+    try {
+      const res = await authFetch('/api/v1/notifications/read-all', { method: 'POST' });
+      if (!res.ok) throw new Error('Unable to mark all notifications as read.');
+      setNotificationsList((prev) => prev.map((n) => ({ ...n, isRead: true })));
+      setUnreadCount(0);
+    } catch (err: any) {
+      setGlobalError(err?.message ?? 'Unable to mark all notifications as read.');
+    }
   };
 
+  const topBarActive = isApiLoading || loadingData || txLoading || inviteLoading || signingIn || searchBusy;
+
   if (!authReady) {
-    return (
-      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
-        <div className="text-sm font-medium text-slate-500">Loading DeedFlow...</div>
-      </div>
-    );
+    return <AppShellSkeleton />;
   }
 
   if (!fbUser || inviteInfo || inviteLoading) {
     return (
-      <SignedOutScreen
-        onGoogleSignIn={handleSignIn}
-        onEmailSignIn={handleEmailSignIn}
-        onResetPassword={handleResetPassword}
-        inviteInfo={inviteInfo}
-        inviteLoading={inviteLoading}
-        inviteError={inviteError}
-        onAcceptInvitePassword={handleAcceptInvitePassword}
-        onAcceptInviteGoogle={handleAcceptInviteGoogle}
-        onDismissInvite={() => {
-          setInviteToken(null);
-          setInviteInfo(null);
-          setInviteError(null);
-        }}
-        isSigningIn={signingIn}
-        notice={authNotice}
-        successNotice={authSuccess}
-        onClearNotice={() => {
-          setAuthNotice(null);
-          setAuthSuccess(null);
-          setInviteError(null);
-        }}
-      />
+      <>
+        <TopLoadingBar active={topBarActive} />
+        <SignedOutScreen
+          onGoogleSignIn={handleSignIn}
+          onEmailSignIn={handleEmailSignIn}
+          onResetPassword={handleResetPassword}
+          inviteInfo={inviteInfo}
+          inviteLoading={inviteLoading}
+          inviteError={inviteError}
+          onAcceptInvitePassword={handleAcceptInvitePassword}
+          onAcceptInviteGoogle={handleAcceptInviteGoogle}
+          onDismissInvite={() => {
+            setInviteToken(null);
+            setInviteInfo(null);
+            setInviteError(null);
+          }}
+          isSigningIn={signingIn}
+          notice={authNotice}
+          successNotice={authSuccess}
+          onClearNotice={() => {
+            setAuthNotice(null);
+            setAuthSuccess(null);
+            setInviteError(null);
+          }}
+        />
+      </>
     );
   }
 
@@ -458,6 +507,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex">
+      <TopLoadingBar active={topBarActive} />
       {/* Desktop Sidebar */}
       <aside className="no-print hidden lg:flex flex-col w-60 shrink-0 bg-white border-r border-slate-200 sticky top-0 h-screen">
         <div className="px-5 h-14 flex items-center border-b border-slate-200">
@@ -497,7 +547,11 @@ export default function App() {
           <div className="text-xs">
             <div className="font-semibold text-slate-900 truncate">{me?.name ?? fbUser.displayName ?? 'User'}</div>
             <div className="text-[11px] text-slate-500 truncate">
-              {effectiveRoles.map((r) => ROLE_TITLES[r] ?? r).join(', ') || 'Loading role...'}
+              {effectiveRoles.length > 0 ? (
+                effectiveRoles.map((r) => ROLE_TITLES[r] ?? r).join(', ')
+              ) : (
+                <span className="inline-block h-3 w-24 bg-slate-200 rounded animate-pulse align-middle" />
+              )}
             </div>
           </div>
           <button
@@ -638,15 +692,21 @@ export default function App() {
         </header>
 
         {/* Global Search Results Dropdown */}
-        {searchResults !== null && (
+        {(searchBusy || searchResults !== null) && (
           <div className="no-print mx-4 md:mx-6 mt-3 bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs">
-              <span className="font-medium text-slate-700">Search results ({searchResults.length})</span>
-              <button type="button" onClick={() => setSearchResults(null)} className="text-slate-500 hover:text-slate-900 cursor-pointer">
-                Clear
-              </button>
+              <span className="font-medium text-slate-700">
+                {searchBusy ? 'Searching transactions...' : `Search results (${searchResults?.length ?? 0})`}
+              </span>
+              {!searchBusy && (
+                <button type="button" onClick={() => setSearchResults(null)} className="text-slate-500 hover:text-slate-900 cursor-pointer">
+                  Clear
+                </button>
+              )}
             </div>
-            {searchResults.length === 0 ? (
+            {searchBusy ? (
+              <LoadingRows rows={3} withHeader={false} />
+            ) : !searchResults || searchResults.length === 0 ? (
               <div className="px-4 py-5 text-xs text-slate-500 text-center">No matching transactions found.</div>
             ) : (
               <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
@@ -672,7 +732,14 @@ export default function App() {
 
         {/* Main Viewport */}
         <main className="flex-1 px-4 md:px-6 py-5 max-w-[1440px] w-full mx-auto space-y-4">
-          {globalError && <AlertBanner tone="error" message={globalError} onDismiss={() => setGlobalError(null)} />}
+          {globalError && (
+            <NoticeModal
+              tone="error"
+              title="Action Needed"
+              message={globalError}
+              onClose={() => setGlobalError(null)}
+            />
+          )}
 
           {activeView === 'DASHBOARD' && (
             <DashboardView
@@ -718,7 +785,7 @@ export default function App() {
 
           {activeView === 'TRANSACTION' && (
             txLoading || !txDetail ? (
-              <LoadingRows rows={6} />
+              <TransactionDetailSkeleton />
             ) : (
               <TransactionDetailView
                 detail={txDetail}

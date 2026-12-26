@@ -13,7 +13,7 @@ import {
 } from '../shared/types.ts';
 import { GLOSSARY } from '../shared/glossary.ts';
 import { ESignUploader } from './ESignUploader.tsx';
-import { AlertBanner, FieldTip, InfoHint, Modal, StatusText, TermHelp } from './ui.tsx';
+import { AlertBanner, FieldTip, InfoHint, LoadingRows, Modal, StatusText, TermHelp } from './ui.tsx';
 
 type AdminTab = 'MASTERS' | 'USERS' | 'DELEGATIONS' | 'AUTOMATION';
 
@@ -73,24 +73,38 @@ export function AdminView({
   // Outbox & Settings
   const [outbox, setOutbox] = useState<any[]>([]);
   const [scheduledRuns, setScheduledRuns] = useState<any[]>([]);
+  const [delegationsLoading, setDelegationsLoading] = useState(false);
+  const [outboxLoading, setOutboxLoading] = useState(false);
   const [cfgSroRole, setCfgSroRole] = useState<'LEGAL_EXECUTIVE' | 'CRM_EXECUTIVE'>(settings?.sroEntryRole ?? 'LEGAL_EXECUTIVE');
   const [cfgSimDrive, setCfgSimDrive] = useState(Boolean(settings?.simulateDriveFailure));
   const [cfgSimEmail, setCfgSimEmail] = useState(Boolean(settings?.simulateEmailFailure));
 
   const loadDelegations = async () => {
-    const res = await authFetch('/api/v1/delegations');
-    if (res.ok) {
-      const json = await res.json();
-      setDelegationsList(json.delegations ?? []);
+    setDelegationsLoading(true);
+    try {
+      const res = await authFetch('/api/v1/delegations');
+      const json = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(json?.error?.message ?? 'Failed to load delegations.');
+      setDelegationsList(json?.delegations ?? []);
+    } catch (err: any) {
+      setBanner({ tone: 'error', message: err?.message ?? 'Unable to load delegations.' });
+    } finally {
+      setDelegationsLoading(false);
     }
   };
 
   const loadOutbox = async () => {
-    const res = await authFetch('/api/v1/admin/outbox');
-    if (res.ok) {
-      const json = await res.json();
-      setOutbox(json.outbox ?? []);
-      setScheduledRuns(json.scheduledRuns ?? []);
+    setOutboxLoading(true);
+    try {
+      const res = await authFetch('/api/v1/admin/outbox');
+      const json = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(json?.error?.message ?? 'Failed to load email outbox.');
+      setOutbox(json?.outbox ?? []);
+      setScheduledRuns(json?.scheduledRuns ?? []);
+    } catch (err: any) {
+      setBanner({ tone: 'error', message: err?.message ?? 'Unable to load email outbox.' });
+    } finally {
+      setOutboxLoading(false);
     }
   };
 
@@ -746,38 +760,42 @@ export function AdminView({
 
           <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 font-semibold text-slate-900">Active & Historical Delegations</div>
-            <div className="divide-y divide-slate-100">
-              {delegationsList.length === 0 ? (
-                <div className="px-4 py-6 text-slate-500 text-center">No delegations recorded.</div>
-              ) : (
-                delegationsList.map((d) => (
-                  <div key={d.id} className="px-4 py-3 flex items-start justify-between gap-3">
-                    <div>
-                      <div className="font-medium text-slate-900">
-                        {d.originalUserName} ({d.nominalRoleCode}) → {d.actingUserName} ({d.delegatedRoleCode})
+            {delegationsLoading ? (
+              <LoadingRows rows={4} withHeader={false} />
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {delegationsList.length === 0 ? (
+                  <div className="px-4 py-6 text-slate-500 text-center">No delegations recorded.</div>
+                ) : (
+                  delegationsList.map((d) => (
+                    <div key={d.id} className="px-4 py-3 flex items-start justify-between gap-3">
+                      <div>
+                        <div className="font-medium text-slate-900">
+                          {d.originalUserName} ({d.nominalRoleCode}) → {d.actingUserName} ({d.delegatedRoleCode})
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {formatDateTime(d.startAt)} to {formatDateTime(d.endAt)} · {d.reason}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-slate-500">
-                        {formatDateTime(d.startAt)} to {formatDateTime(d.endAt)} · {d.reason}
-                      </div>
+                      {d.isActive ? (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await callJson(`/api/v1/delegations/${d.id}/revoke`, { method: 'POST' }, 'Delegation revoked.');
+                            await loadDelegations();
+                          }}
+                          className="text-red-700 hover:underline font-medium cursor-pointer"
+                        >
+                          Revoke
+                        </button>
+                      ) : (
+                        <span className="text-slate-400">Revoked</span>
+                      )}
                     </div>
-                    {d.isActive ? (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await callJson(`/api/v1/delegations/${d.id}/revoke`, { method: 'POST' }, 'Delegation revoked.');
-                          await loadDelegations();
-                        }}
-                        className="text-red-700 hover:underline font-medium cursor-pointer"
-                      >
-                        Revoke
-                      </button>
-                    ) : (
-                      <span className="text-slate-400">Revoked</span>
-                    )}
-                  </div>
-                ))
-              )}
-            </div>
+                  ))
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -870,34 +888,38 @@ export function AdminView({
 
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 font-semibold text-slate-900">Email Notification Outbox ({outbox.length})</div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left border-collapse">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
-                    <th className="py-2 px-4">Created</th>
-                    <th className="py-2 px-3">Recipient</th>
-                    <th className="py-2 px-3">Subject</th>
-                    <th className="py-2 px-3">Status</th>
-                    <th className="py-2 px-3">Attempts</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {outbox.length === 0 ? (
-                    <tr><td colSpan={5} className="py-6 text-center text-slate-500">No outbox emails yet.</td></tr>
-                  ) : (
-                    outbox.map((o) => (
-                      <tr key={o.id}>
-                        <td className="py-2 px-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">{formatDateTime(o.createdAt)}</td>
-                        <td className="py-2 px-3 text-slate-700">{o.recipientEmail}</td>
-                        <td className="py-2 px-3 text-slate-900">{o.subject}</td>
-                        <td className="py-2 px-3"><StatusText status={o.status} /></td>
-                        <td className="py-2 px-3 font-mono tabular-nums">{o.attemptCount}</td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
+            {outboxLoading ? (
+              <LoadingRows rows={5} />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                      <th className="py-2 px-4">Created</th>
+                      <th className="py-2 px-3">Recipient</th>
+                      <th className="py-2 px-3">Subject</th>
+                      <th className="py-2 px-3">Status</th>
+                      <th className="py-2 px-3">Attempts</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {outbox.length === 0 ? (
+                      <tr><td colSpan={5} className="py-6 text-center text-slate-500">No outbox emails yet.</td></tr>
+                    ) : (
+                      outbox.map((o) => (
+                        <tr key={o.id}>
+                          <td className="py-2 px-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">{formatDateTime(o.createdAt)}</td>
+                          <td className="py-2 px-3 text-slate-700">{o.recipientEmail}</td>
+                          <td className="py-2 px-3 text-slate-900">{o.subject}</td>
+                          <td className="py-2 px-3"><StatusText status={o.status} /></td>
+                          <td className="py-2 px-3 font-mono tabular-nums">{o.attemptCount}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}
