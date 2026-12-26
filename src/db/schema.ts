@@ -35,6 +35,9 @@ export const users = pgTable('users', {
   name: text('name').notNull(),
   email: text('email').notNull().unique(),
   isActive: boolean('is_active').notNull().default(true),
+  esignDataUrl: text('esign_data_url'),
+  esignMimeType: text('esign_mime_type').notNull().default(''),
+  esignUpdatedAt: timestamp('esign_updated_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   deactivatedAt: timestamp('deactivated_at', { withTimezone: true }),
 });
@@ -402,6 +405,8 @@ export const workflowActions = pgTable('workflow_actions', {
   delegationId: uuid('delegation_id').references(() => delegations.id),
   isActingRole: boolean('is_acting_role').notNull().default(false),
   remark: text('remark').notNull().default(''),
+  esignDataUrl: text('esign_data_url'),
+  esignCapturedAt: timestamp('esign_captured_at', { withTimezone: true }),
   payloadJson: jsonb('payload_json').$type<Record<string, unknown>>().default({}),
   ipAddress: text('ip_address').notNull().default(''),
   userAgent: text('user_agent').notNull().default(''),
@@ -426,6 +431,7 @@ export const workflowApprovals = pgTable('workflow_approvals', {
   delegationId: uuid('delegation_id').references(() => delegations.id),
   isActingRole: boolean('is_acting_role').notNull().default(false),
   remark: text('remark').notNull().default(''),
+  esignDataUrl: text('esign_data_url'),
   decidedAt: timestamp('decided_at', { withTimezone: true }).defaultNow().notNull(),
 });
 

@@ -2,7 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Download } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import { formatDateTime } from '../shared/types.ts';
-import { AlertBanner, LoadingRows } from './ui.tsx';
+import { AlertBanner, FieldTip, InfoHint, LoadingRows } from './ui.tsx';
+import { GLOSSARY } from '../shared/glossary.ts';
 
 export function AuditView() {
   const [logs, setLogs] = useState<any[]>([]);
@@ -52,9 +53,12 @@ export function AuditView() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-900">Immutable Audit Trail</h1>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900">
+            History Log{' '}
+            <InfoHint tip={GLOSSARY.permanentHistory} />
+          </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Every workflow transition, approval, send-back, delegation, financial change, and document upload. Append-only; cannot be edited or deleted.
+            Every approval, send-back, e-signature, price change, and file upload. Saved forever — nothing can be edited or deleted.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -65,13 +69,15 @@ export function AuditView() {
             }}
             className="flex items-center gap-2"
           >
-            <input
-              type="search"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="Search action, user, stage..."
-              className="h-9 px-3 border border-slate-200 rounded-md text-xs bg-white w-56"
-            />
+            <FieldTip tip={GLOSSARY.phAuditSearch}>
+              <input
+                type="search"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="Search action, person, step..."
+                className="h-9 px-3 border border-slate-200 rounded-md text-xs bg-white w-56"
+              />
+            </FieldTip>
             <button
               type="submit"
               className="h-9 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer"
@@ -100,12 +106,14 @@ export function AuditView() {
             <table className="w-full text-xs text-left border-collapse min-w-[920px]">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-medium">
-                  <th className="py-2.5 px-4">Timestamp</th>
-                  <th className="py-2.5 px-3">Action</th>
-                  <th className="py-2.5 px-3">Actual User · Role</th>
-                  <th className="py-2.5 px-3">Nominal Role</th>
-                  <th className="py-2.5 px-3">Stage Change</th>
-                  <th className="py-2.5 px-3">Remark</th>
+                  <th className="py-2.5 px-4">Date &amp; Time</th>
+                  <th className="py-2.5 px-3">What Happened</th>
+                  <th className="py-2.5 px-3">Done By</th>
+                  <th className="py-2.5 px-3">
+                    <span className="inline-flex items-center gap-1">Main Role <InfoHint tip={GLOSSARY.actingRole} /></span>
+                  </th>
+                  <th className="py-2.5 px-3">Step Change</th>
+                  <th className="py-2.5 px-3">Note</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { formatINR } from '../shared/types.ts';
 import { KpiMetric, LoadingRows } from './ui.tsx';
+import { GLOSSARY } from '../shared/glossary.ts';
 
 export function FinancialDashboardView({
   data,
@@ -25,23 +26,25 @@ export function FinancialDashboardView({
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight text-slate-900">Financial Management Dashboard</h1>
+        <h1 className="text-xl font-semibold tracking-tight text-slate-900">Payments &amp; Unpaid Alerts</h1>
         <p className="text-xs text-slate-500 mt-0.5">
-          Pending unconfirmed receipts tracked independently of Sale Deed registration. Click any component to drill down to units.
+          Track unpaid fees separately from Sale Deed registration. Click any fee box to see which flats still owe that amount.
         </p>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <KpiMetric label="Sale Deeds Completed" value={fd?.saleDeedsCompleted ?? 0} tone="success" />
+        <KpiMetric label="Sale Deeds Done" value={fd?.saleDeedsCompleted ?? 0} tone="success" helpTip={GLOSSARY.saleDeed} />
         <KpiMetric
-          label="Units with Financial Exceptions"
+          label="Flats With Unpaid Fees"
           value={fd?.withFinancialExceptions ?? 0}
           tone={(fd?.withFinancialExceptions ?? 0) > 0 ? 'warning' : 'default'}
+          helpTip={GLOSSARY.pendingPayment}
         />
         <KpiMetric
-          label="Total Pending Unconfirmed"
+          label="Total Unpaid Amount"
           value={formatINR(fd?.totalPendingAmount ?? 0)}
           tone={(fd?.totalPendingAmount ?? 0) > 0 ? 'danger' : 'success'}
+          helpTip={GLOSSARY.pendingPayment}
         />
       </div>
 

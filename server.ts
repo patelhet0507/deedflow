@@ -6,7 +6,6 @@ import path from 'path';
 import multer from 'multer';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { createServer as createViteServer } from 'vite';
 import { db } from './src/db/index.ts';
 import {
   auditLogs,
@@ -92,12 +91,15 @@ import {
   validateWorkflowFlowConfig,
   type StageDefinition,
 } from './src/shared/workflowEngine.ts';
+import { actionRequiresEsign, validateEsignDataUrl } from './src/shared/esign.ts';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
+const IS_VERCEL = Boolean(process.env.VERCEL);
+const MAX_VERCEL_UPLOAD_BYTES = 4 * 1024 * 1024;
 const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads');
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 15 * 1024 * 1024 },
+  limits: { fileSize: IS_VERCEL ? MAX_VERCEL_UPLOAD_BYTES : 15 * 1024 * 1024 },
 });
 
 const app = express();
@@ -149,6 +151,12 @@ app.get('/api/v1/auth/me', requireAuth, async (req: AuthRequest, res) => {
       .where(and(eq(notifications.recipientUserId, a.userId), eq(notifications.isRead, false)));
 
     const canManageWorkflows = canEditWorkflowFlows(a.effectiveRoles, a.isSuperAdmin, settings.workflowBuilderRoles);
+    const [meRow] = await db
+      .select({ esignDataUrl: users.esignDataUrl, esignUpdatedAt: users.esignUpdatedAt })
+      .from(users)
+      .where(eq(users.id, a.userId))
+      .limit(1);
+
     res.json({
       user: {
         id: a.userId,
@@ -159,6 +167,9 @@ app.get('/api/v1/auth/me', requireAuth, async (req: AuthRequest, res) => {
         isSuperAdmin: a.isSuperAdmin,
         actingAsRole: a.actingAsRole,
         canManageWorkflows,
+        hasEsign: Boolean(meRow?.esignDataUrl),
+        esignDataUrl: meRow?.esignDataUrl ?? null,
+        esignUpdatedAt: meRow?.esignUpdatedAt ?? null,
       },
       unreadNotifications: Number(unreadRes[0]?.count ?? 0),
       activeDelegations,
@@ -178,8 +189,52 @@ app.get('/api/v1/auth/me', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+// Upload or update the logged-in employee's e-signature
+app.put('/api/v1/auth/me/esign', requireAuth, async (req: AuthRequest, res) => {
+  const checked = validateEsignDataUrl(req.body?.esignDataUrl);
+  if (!checked.valid) {
+    return apiError(res, 400, 'ESIGN_INVALID', checked.error);
+  }
+  try {
+    const now = new Date();
+    const [updated] = await db
+      .update(users)
+      .set({
+        esignDataUrl: checked.dataUrl,
+        esignMimeType: checked.mimeType,
+        esignUpdatedAt: now,
+      })
+      .where(eq(users.id, req.auth!.userId))
+      .returning({
+        id: users.id,
+        esignDataUrl: users.esignDataUrl,
+        esignUpdatedAt: users.esignUpdatedAt,
+      });
+
+    await appendAuditLog({
+      entityType: 'USER',
+      entityId: req.auth!.userId,
+      action: 'UPLOAD_ESIGN',
+      actorUserId: req.auth!.userId,
+      actualRoleCode: req.auth!.effectiveRoles[0] ?? 'CRM',
+      newValueJson: { mimeType: checked.mimeType, updatedAt: now.toISOString() },
+      remark: `${req.auth!.name} uploaded or updated their e-signature.`,
+      ipAddress: clientIp(req),
+    });
+
+    res.json({
+      hasEsign: true,
+      esignDataUrl: updated.esignDataUrl,
+      esignUpdatedAt: updated.esignUpdatedAt,
+    });
+  } catch (err) {
+    console.error('PUT /auth/me/esign failed:', err);
+    apiError(res, 500, 'SERVER_ERROR', 'Failed to save your e-signature.');
+  }
+});
+
 // ── Masters (§§7–13) ─────────────────────────────────────────────────────────
-app.get('/api/v1/masters/bootstrap', requireAuth, async (_req, res) => {
+app.get('/api/v1/masters/bootstrap', requireAuth, async (req: AuthRequest, res) => {
   try {
     await ensureSeededOnce();
     const [projRows, unitRows, srcRows, bbRows, planRows, userRows, roleRows, urRows] = await Promise.all([
@@ -188,14 +243,31 @@ app.get('/api/v1/masters/bootstrap', requireAuth, async (_req, res) => {
       db.select().from(bookingSources).orderBy(bookingSources.name),
       db.select().from(bookedByMaster).orderBy(bookedByMaster.canonicalName),
       db.select().from(paymentPlans).orderBy(paymentPlans.name),
-      db.select({ id: users.id, name: users.name, email: users.email, isActive: users.isActive }).from(users).orderBy(users.name),
+      db
+        .select({
+          id: users.id,
+          name: users.name,
+          email: users.email,
+          isActive: users.isActive,
+          esignDataUrl: users.esignDataUrl,
+          esignUpdatedAt: users.esignUpdatedAt,
+        })
+        .from(users)
+        .orderBy(users.name),
       db.select().from(roles).orderBy(roles.code),
       db.select().from(userRoles).where(eq(userRoles.isActive, true)),
     ]);
 
     const roleById = new Map(roleRows.map((r) => [r.id, r.code]));
+    const includeEsignPreview = Boolean(req.auth?.isSuperAdmin);
     const usersWithRoles = userRows.map((u) => ({
-      ...u,
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      isActive: u.isActive,
+      hasEsign: Boolean(u.esignDataUrl),
+      esignUpdatedAt: u.esignUpdatedAt,
+      esignDataUrl: includeEsignPreview ? u.esignDataUrl : null,
       roles: urRows.filter((ur) => ur.userId === u.id).map((ur) => roleById.get(ur.roleId)).filter(Boolean),
     }));
 
@@ -465,10 +537,15 @@ app.post('/api/v1/admin/users', requireAuth, async (req: AuthRequest, res) => {
     email: z.string().trim().email().max(200),
     roleCodes: z.array(z.enum(ROLE_CODES)).min(1),
     password: z.string().min(6).max(128).optional().or(z.literal('')),
+    esignDataUrl: z.string().min(1, 'Please upload or draw the employee’s e-signature.'),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    return apiError(res, 400, 'VALIDATION_FAILED', 'Enter a valid name, email, at least one role, and password (min 6 chars if provided).', parsed.error.issues);
+    return apiError(res, 400, 'VALIDATION_FAILED', 'Enter a valid name, email, role, e-signature, and password (min 6 chars if provided).', parsed.error.issues);
+  }
+  const esignCheck = validateEsignDataUrl(parsed.data.esignDataUrl);
+  if (!esignCheck.valid) {
+    return apiError(res, 400, 'ESIGN_INVALID', esignCheck.error);
   }
 
   const cleanEmail = parsed.data.email.toLowerCase();
@@ -513,6 +590,7 @@ app.post('/api/v1/admin/users', requireAuth, async (req: AuthRequest, res) => {
       }
     }
 
+    const now = new Date();
     const [created] = await db
       .insert(users)
       .values({
@@ -520,6 +598,9 @@ app.post('/api/v1/admin/users', requireAuth, async (req: AuthRequest, res) => {
         name: cleanName,
         email: cleanEmail,
         isActive: true,
+        esignDataUrl: esignCheck.dataUrl,
+        esignMimeType: esignCheck.mimeType,
+        esignUpdatedAt: now,
       })
       .returning();
 
@@ -546,13 +627,13 @@ app.post('/api/v1/admin/users', requireAuth, async (req: AuthRequest, res) => {
       action: 'CREATE_USER',
       actorUserId: req.auth!.userId,
       actualRoleCode: 'SUPER_ADMIN',
-      newValueJson: { name: cleanName, email: cleanEmail, roleCodes: uniqueRoles, firebaseAccountCreated },
-      remark: `Added user ${cleanName} (${cleanEmail}) with roles: ${uniqueRoles.join(', ')}`,
+      newValueJson: { name: cleanName, email: cleanEmail, roleCodes: uniqueRoles, firebaseAccountCreated, hasEsign: true },
+      remark: `Added user ${cleanName} (${cleanEmail}) with e-signature and roles: ${uniqueRoles.join(', ')}`,
       ipAddress: clientIp(req),
     });
 
     res.status(201).json({
-      user: { ...created, roles: uniqueRoles },
+      user: { ...created, hasEsign: true, roles: uniqueRoles },
       firebaseAccountCreated,
       note: firebaseNote,
     });
@@ -560,6 +641,53 @@ app.post('/api/v1/admin/users', requireAuth, async (req: AuthRequest, res) => {
     if (err?.code === '23505') return apiError(res, 409, 'DUPLICATE_USER', 'A user with this email already exists.');
     console.error('POST /admin/users failed:', err);
     apiError(res, 500, 'SERVER_ERROR', 'Failed to create user.');
+  }
+});
+
+// Super Admin: upload or update any employee's e-signature
+app.put('/api/v1/admin/users/:id/esign', requireAuth, async (req: AuthRequest, res) => {
+  if (!req.auth!.isSuperAdmin) return apiError(res, 403, 'FORBIDDEN_ROLE', 'Only Super Admin can update another employee’s e-signature.');
+  const checked = validateEsignDataUrl(req.body?.esignDataUrl);
+  if (!checked.valid) {
+    return apiError(res, 400, 'ESIGN_INVALID', checked.error);
+  }
+  try {
+    const [target] = await db.select().from(users).where(eq(users.id, req.params.id)).limit(1);
+    if (!target) return apiError(res, 404, 'NOT_FOUND', 'User not found.');
+    const now = new Date();
+    const [updated] = await db
+      .update(users)
+      .set({
+        esignDataUrl: checked.dataUrl,
+        esignMimeType: checked.mimeType,
+        esignUpdatedAt: now,
+      })
+      .where(eq(users.id, target.id))
+      .returning({
+        id: users.id,
+        esignDataUrl: users.esignDataUrl,
+        esignUpdatedAt: users.esignUpdatedAt,
+      });
+
+    await appendAuditLog({
+      entityType: 'USER',
+      entityId: target.id,
+      action: 'ADMIN_UPLOAD_ESIGN',
+      actorUserId: req.auth!.userId,
+      actualRoleCode: 'SUPER_ADMIN',
+      newValueJson: { mimeType: checked.mimeType, updatedAt: now.toISOString() },
+      remark: `Super Admin updated e-signature for ${target.name} (${target.email}).`,
+      ipAddress: clientIp(req),
+    });
+
+    res.json({
+      hasEsign: true,
+      esignDataUrl: updated.esignDataUrl,
+      esignUpdatedAt: updated.esignUpdatedAt,
+    });
+  } catch (err) {
+    console.error('PUT /admin/users/:id/esign failed:', err);
+    apiError(res, 500, 'SERVER_ERROR', 'Failed to update employee e-signature.');
   }
 });
 
@@ -706,41 +834,72 @@ app.post('/api/v1/admin/outbox/retry', requireAuth, async (req: AuthRequest, res
   res.json({ retried });
 });
 
+async function runDailyPendencyJob() {
+  const report = await generateReport('workflow-pending');
+  const recipients: RoleCode[] = ['CFO', 'CSO', 'MANAGEMENT'];
+  const summary = report.rows.length > 0
+    ? `${report.rows.length} pending workflow items across all projects as of ${new Date().toLocaleDateString('en-IN')}.`
+    : 'Zero pending workflow items across all projects.';
+
+  await queueNotification({
+    recipientRoles: recipients,
+    eventCode: 'DAILY_PENDENCY_REPORT',
+    title: 'Daily 10:00 AM Comprehensive Pendency Report',
+    message: summary,
+  });
+
+  const today = new Date().toISOString().slice(0, 10);
+  await db
+    .insert(scheduledReportRuns)
+    .values({
+      reportType: 'DAILY_PENDENCY',
+      runDate: today,
+      status: 'COMPLETED',
+      recipientsCount: recipients.length,
+      itemsCount: report.rows.length,
+      finishedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: [scheduledReportRuns.reportType, scheduledReportRuns.runDate],
+      set: { itemsCount: report.rows.length, finishedAt: new Date(), status: 'COMPLETED' },
+    });
+
+  return { ok: true, itemsCount: report.rows.length, runDate: today, summary };
+}
+
+function isValidCronRequest(req: Request): boolean {
+  const secret = process.env.CRON_SECRET?.trim();
+  if (!secret) return false;
+  const authHeader = String(req.headers.authorization ?? '');
+  const expected = `Bearer ${secret}`;
+  const a = Buffer.from(authHeader);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+// Vercel Cron entry point (called daily at 04:30 UTC / 10:00 AM IST)
+app.get('/api/v1/internal/jobs/daily-pendency', async (req, res) => {
+  if (!isValidCronRequest(req)) {
+    return apiError(res, 401, 'UNAUTHORIZED', 'Invalid or missing cron secret.');
+  }
+  try {
+    await ensureSeededOnce();
+    const result = await runDailyPendencyJob();
+    res.json(result);
+  } catch (err) {
+    console.error('Scheduled daily pendency job error:', err);
+    apiError(res, 500, 'SERVER_ERROR', 'Failed to generate daily pendency report.');
+  }
+});
+
 app.post('/api/v1/internal/jobs/daily-pendency', requireAuth, async (req: AuthRequest, res) => {
   if (!req.auth!.isSuperAdmin && !req.auth!.effectiveRoles.includes('MANAGEMENT')) {
     return apiError(res, 403, 'FORBIDDEN_ROLE', 'Only Super Admin or Management can manually trigger the daily pendency report.');
   }
   try {
-    const report = await generateReport('workflow-pending');
-    const recipients: RoleCode[] = ['CFO', 'CSO', 'MANAGEMENT'];
-    const summary = report.rows.length > 0
-      ? `${report.rows.length} pending workflow items across all projects as of ${new Date().toLocaleDateString('en-IN')}.`
-      : 'Zero pending workflow items across all projects.';
-
-    await queueNotification({
-      recipientRoles: recipients,
-      eventCode: 'DAILY_PENDENCY_REPORT',
-      title: 'Daily 10:00 AM Comprehensive Pendency Report',
-      message: summary,
-    });
-
-    const today = new Date().toISOString().slice(0, 10);
-    await db
-      .insert(scheduledReportRuns)
-      .values({
-        reportType: 'DAILY_PENDENCY',
-        runDate: today,
-        status: 'COMPLETED',
-        recipientsCount: recipients.length,
-        itemsCount: report.rows.length,
-        finishedAt: new Date(),
-      })
-      .onConflictDoUpdate({
-        target: [scheduledReportRuns.reportType, scheduledReportRuns.runDate],
-        set: { itemsCount: report.rows.length, finishedAt: new Date(), status: 'COMPLETED' },
-      });
-
-    res.json({ ok: true, itemsCount: report.rows.length, runDate: today, summary });
+    const result = await runDailyPendencyJob();
+    res.json(result);
   } catch (err) {
     console.error('Daily pendency job error:', err);
     apiError(res, 500, 'SERVER_ERROR', 'Failed to generate daily pendency report.');
@@ -1107,7 +1266,28 @@ app.get('/api/v1/transactions/:id', requireAuth, async (req: AuthRequest, res) =
       db.select().from(workflowApprovals).where(eq(workflowApprovals.transactionId, tx.id)).orderBy(workflowApprovals.decidedAt),
       db.select().from(workflowStageData),
       db.select().from(documents).where(eq(documents.transactionId, tx.id)).orderBy(documents.createdAt),
-      db.select().from(documentVersions).where(eq(documentVersions.transactionId, tx.id)).orderBy(desc(documentVersions.versionNo)),
+      db
+        .select({
+          id: documentVersions.id,
+          documentId: documentVersions.documentId,
+          transactionId: documentVersions.transactionId,
+          versionNo: documentVersions.versionNo,
+          originalFilename: documentVersions.originalFilename,
+          storedFilename: documentVersions.storedFilename,
+          storagePath: sql<string>`CASE WHEN ${documentVersions.storagePath} LIKE 'inline:%' THEN 'db://inline' ELSE ${documentVersions.storagePath} END`,
+          mimeType: documentVersions.mimeType,
+          fileSizeBytes: documentVersions.fileSizeBytes,
+          sha256Hash: documentVersions.sha256Hash,
+          driveFileId: documentVersions.driveFileId,
+          driveFolderPath: documentVersions.driveFolderPath,
+          driveWebViewLink: documentVersions.driveWebViewLink,
+          replaceReason: documentVersions.replaceReason,
+          uploadedByUserId: documentVersions.uploadedByUserId,
+          uploadedAt: documentVersions.uploadedAt,
+        })
+        .from(documentVersions)
+        .where(eq(documentVersions.transactionId, tx.id))
+        .orderBy(desc(documentVersions.versionNo)),
       db.select().from(transactionCustomers).where(eq(transactionCustomers.transactionId, tx.id)).orderBy(transactionCustomers.versionNo),
       db.select().from(financialVerifications).where(eq(financialVerifications.transactionId, tx.id)),
       db.select().from(financialExceptions).where(eq(financialExceptions.transactionId, tx.id)).orderBy(desc(financialExceptions.createdAt)),
@@ -1199,11 +1379,40 @@ app.post('/api/v1/workflows/:workflowId/transition', requireAuth, async (req: Au
     sendBackTarget: z.string().optional(),
     remark: z.string().optional(),
     stageData: z.record(z.string(), z.unknown()).optional(),
+    esignDataUrl: z.string().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return apiError(res, 400, 'VALIDATION_FAILED', 'Invalid transition request.', parsed.error.issues);
 
   try {
+    // Load actor's saved e-signature; if inline e-sign was supplied in the confirm pop-up, validate and save it first.
+    let actorEsignDataUrl: string | null = null;
+    if (parsed.data.esignDataUrl) {
+      const checked = validateEsignDataUrl(parsed.data.esignDataUrl);
+      if (!checked.valid) return apiError(res, 400, 'ESIGN_INVALID', checked.error);
+      actorEsignDataUrl = checked.dataUrl;
+      await db
+        .update(users)
+        .set({ esignDataUrl: checked.dataUrl, esignMimeType: checked.mimeType, esignUpdatedAt: new Date() })
+        .where(eq(users.id, req.auth!.userId));
+    } else {
+      const [me] = await db
+        .select({ esignDataUrl: users.esignDataUrl })
+        .from(users)
+        .where(eq(users.id, req.auth!.userId))
+        .limit(1);
+      actorEsignDataUrl = me?.esignDataUrl ?? null;
+    }
+
+    if (actionRequiresEsign(parsed.data.actionCode) && !actorEsignDataUrl) {
+      return apiError(
+        res,
+        400,
+        'ESIGN_REQUIRED',
+        'Please upload or draw your e-signature before confirming and moving this step forward.'
+      );
+    }
+
     const [settings, customDefinitions] = await Promise.all([
       getSystemSettings(),
       getActiveWorkflowOverrides(),
@@ -1301,6 +1510,9 @@ app.post('/api/v1/workflows/:workflowId/transition', requireAuth, async (req: Au
         .where(eq(workflows.id, wfId))
         .returning();
 
+      const stampedEsign = actionRequiresEsign(parsed.data.actionCode) ? actorEsignDataUrl : null;
+      const stampedAt = stampedEsign ? new Date() : null;
+
       // Immutable workflow_actions log (§71)
       await trx.insert(workflowActions).values({
         workflowId: wfId,
@@ -1314,6 +1526,8 @@ app.post('/api/v1/workflows/:workflowId/transition', requireAuth, async (req: Au
         delegationId: evalResult.delegationId ?? null,
         isActingRole: Boolean(evalResult.isActingRole),
         remark: remarkText,
+        esignDataUrl: stampedEsign,
+        esignCapturedAt: stampedAt,
         payloadJson: parsed.data.stageData ?? {},
         ipAddress: clientIp(req),
         userAgent: String(req.headers['user-agent'] ?? '').slice(0, 200),
@@ -1332,6 +1546,7 @@ app.post('/api/v1/workflows/:workflowId/transition', requireAuth, async (req: Au
           delegationId: evalResult.delegationId ?? null,
           isActingRole: Boolean(evalResult.isActingRole),
           remark: remarkText,
+          esignDataUrl: parsed.data.actionCode === 'APPROVE' ? stampedEsign : null,
         });
       }
 
@@ -1363,6 +1578,7 @@ app.post('/api/v1/workflows/:workflowId/transition', requireAuth, async (req: Au
         isActingRole: Boolean(evalResult.isActingRole),
         previousStage: rawWf.current_stage_code,
         newStage: evalResult.nextStageCode,
+        newValueJson: stampedEsign ? { hasEsign: true, esignCapturedAt: stampedAt?.toISOString() } : null,
         remark: remarkText,
         ipAddress: clientIp(req),
         userAgent: String(req.headers['user-agent'] ?? '').slice(0, 200),
@@ -1657,11 +1873,38 @@ app.post('/api/v1/transactions/:id/financial-verifications', requireAuth, async 
       remark: z.string().optional().default(''),
     }).optional(),
     remark: z.string().optional().default(''),
+    esignDataUrl: z.string().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return apiError(res, 400, 'VALIDATION_FAILED', 'All 8 financial components must be verified.', parsed.error.issues);
 
   try {
+    let actorEsignDataUrl: string | null = null;
+    if (parsed.data.esignDataUrl) {
+      const checked = validateEsignDataUrl(parsed.data.esignDataUrl);
+      if (!checked.valid) return apiError(res, 400, 'ESIGN_INVALID', checked.error);
+      actorEsignDataUrl = checked.dataUrl;
+      await db
+        .update(users)
+        .set({ esignDataUrl: checked.dataUrl, esignMimeType: checked.mimeType, esignUpdatedAt: new Date() })
+        .where(eq(users.id, req.auth!.userId));
+    } else {
+      const [me] = await db
+        .select({ esignDataUrl: users.esignDataUrl })
+        .from(users)
+        .where(eq(users.id, req.auth!.userId))
+        .limit(1);
+      actorEsignDataUrl = me?.esignDataUrl ?? null;
+    }
+    if (!actorEsignDataUrl) {
+      return apiError(
+        res,
+        400,
+        'ESIGN_REQUIRED',
+        'Please upload or draw your e-signature before confirming payment checks and moving forward.'
+      );
+    }
+
     const [tx] = await db.select().from(transactions).where(eq(transactions.id, req.params.id)).limit(1);
     const [fin] = await db.select().from(transactionFinancials).where(eq(transactionFinancials.transactionId, req.params.id)).limit(1);
     const [wf] = await db.select().from(workflows).where(eq(workflows.id, parsed.data.workflowId)).limit(1);
@@ -1767,6 +2010,7 @@ app.post('/api/v1/transactions/:id/financial-verifications', requireAuth, async 
       .where(eq(workflows.id, wf.id))
       .returning();
 
+    const esignCapturedAt = new Date();
     await db.insert(workflowActions).values({
       workflowId: wf.id,
       transactionId: tx.id,
@@ -1778,6 +2022,8 @@ app.post('/api/v1/transactions/:id/financial-verifications', requireAuth, async 
       actualUserId: req.auth!.userId,
       isActingRole: !req.auth!.effectiveRoles.includes('CFO'),
       remark: parsed.data.remark.trim() || (pendingCreated.length > 0 ? `Approved with ${pendingCreated.length} pending receipts.` : 'All receipts confirmed.'),
+      esignDataUrl: actorEsignDataUrl,
+      esignCapturedAt,
       ipAddress: clientIp(req),
     });
 
@@ -1786,7 +2032,7 @@ app.post('/api/v1/transactions/:id/financial-verifications', requireAuth, async 
       action: pendingCreated.length > 0 ? 'CFO_APPROVED_WITH_EXCEPTIONS' : 'CFO_APPROVED_ALL_RECEIVED',
       actorUserId: req.auth!.userId, actualRoleCode: req.auth!.effectiveRoles[0] ?? 'CFO', nominalRoleCode: 'CFO',
       previousStage: 'SD_CFO_RECEIPT_CHECK', newStage: 'SD_CUSTOMER_SIGNATURE',
-      newValueJson: { pendingComponents: pendingCreated },
+      newValueJson: { pendingComponents: pendingCreated, hasEsign: true, esignCapturedAt: esignCapturedAt.toISOString() },
       remark: parsed.data.remark.trim(), ipAddress: clientIp(req),
     });
 
@@ -1988,10 +2234,17 @@ app.post('/api/v1/transactions/:id/documents', requireAuth, upload.single('file'
       originalFilename: file.originalname,
     });
 
-    const targetDir = path.join(UPLOAD_DIR, tx.txCode);
-    fs.mkdirSync(targetDir, { recursive: true });
-    const fullPath = path.join(targetDir, storedFilename);
-    fs.writeFileSync(fullPath, file.buffer);
+    let storedPath: string;
+    if (IS_VERCEL) {
+      // Serverless filesystems are read-only/ephemeral; persist uploaded bytes inline in Postgres.
+      storedPath = `inline:${file.buffer.toString('base64')}`;
+    } else {
+      const targetDir = path.join(UPLOAD_DIR, tx.txCode);
+      fs.mkdirSync(targetDir, { recursive: true });
+      const fullPath = path.join(targetDir, storedFilename);
+      fs.writeFileSync(fullPath, file.buffer);
+      storedPath = fullPath;
+    }
 
     const sha256Hash = crypto.createHash('sha256').update(file.buffer).digest('hex');
     const driveFileId = `drv_${crypto.randomBytes(6).toString('hex')}_v${String(nextVersion).padStart(2, '0')}`;
@@ -2016,7 +2269,7 @@ app.post('/api/v1/transactions/:id/documents', requireAuth, upload.single('file'
         versionNo: nextVersion,
         originalFilename: file.originalname,
         storedFilename,
-        storagePath: fullPath,
+        storagePath: storedPath,
         mimeType: file.mimetype,
         fileSizeBytes: file.size,
         sha256Hash,
@@ -2042,7 +2295,10 @@ app.post('/api/v1/transactions/:id/documents', requireAuth, upload.single('file'
       remark: replaceReason || 'Initial upload', ipAddress: clientIp(req),
     });
 
-    res.status(201).json({ document: { ...docRow, currentVersionNo: nextVersion }, version: versionRow });
+    const safeVersion = storedPath.startsWith('inline:')
+      ? { ...versionRow, storagePath: 'db://inline' }
+      : versionRow;
+    res.status(201).json({ document: { ...docRow, currentVersionNo: nextVersion }, version: safeVersion });
   } catch (err) {
     console.error('Document upload failed:', err);
     apiError(res, 502, 'DRIVE_UPLOAD_FAILED', 'Failed to persist uploaded document. Please retry.');
@@ -2052,6 +2308,12 @@ app.post('/api/v1/transactions/:id/documents', requireAuth, upload.single('file'
 app.get('/api/v1/documents/:versionId/download', requireAuth, async (req, res) => {
   const [ver] = await db.select().from(documentVersions).where(eq(documentVersions.id, req.params.versionId)).limit(1);
   if (!ver) return apiError(res, 404, 'NOT_FOUND', 'Document version not found.');
+  if (ver.storagePath.startsWith('inline:')) {
+    const fileBytes = Buffer.from(ver.storagePath.slice('inline:'.length), 'base64');
+    res.setHeader('Content-Type', ver.mimeType);
+    res.setHeader('Content-Disposition', `inline; filename="${ver.storedFilename}"`);
+    return res.send(fileBytes);
+  }
   if (ver.storagePath.startsWith('seed://') || !fs.existsSync(ver.storagePath)) {
     return res.status(200).setHeader('Content-Type', 'text/plain').send(
       `DeedFlow Archived Document Reference\nFilename: ${ver.storedFilename}\nDrive File ID: ${ver.driveFileId}\nFolder: ${ver.driveFolderPath}\nVersion: v${ver.versionNo}\n`
@@ -2929,9 +3191,10 @@ app.post('/api/v1/notifications/read-all', requireAuth, async (req: AuthRequest,
   res.json({ ok: true });
 });
 
-// ── Serve Vite Dev / Production Dist ─────────────────────────────────────────
+// ── Serve Vite Dev / Production Dist (Standalone / AI Studio) ───────────────
 async function start() {
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -2950,7 +3213,12 @@ async function start() {
   });
 }
 
-start().catch((err) => {
-  console.error('Server boot error:', err);
-  process.exit(1);
-});
+if (!IS_VERCEL) {
+  start().catch((err) => {
+    console.error('Server boot error:', err);
+    process.exit(1);
+  });
+}
+
+export { app };
+export default app;

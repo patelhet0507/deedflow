@@ -31,7 +31,10 @@ import {
   type WorkflowType,
 } from '../shared/types.ts';
 import { WORKFLOW_DEFINITIONS, getStageDef } from '../shared/workflowEngine.ts';
-import { AlertBanner, Modal, StatusText } from './ui.tsx';
+import { actionRequiresEsign } from '../shared/esign.ts';
+import { GLOSSARY } from '../shared/glossary.ts';
+import { ESignUploader } from './ESignUploader.tsx';
+import { AlertBanner, FieldTip, InfoHint, Modal, StatusText, TermHelp } from './ui.tsx';
 
 type DetailTab = 'WORKFLOW' | 'CONTROL_SHEET' | 'TIMELINE' | 'DOCS_CUSTODY' | 'FINANCIALS' | 'COMMENTS_AUDIT';
 
@@ -132,6 +135,19 @@ export function TransactionDetailView({
   const [resolveExTarget, setResolveExTarget] = useState<any | null>(null);
   const [resolveRemark, setResolveRemark] = useState('');
 
+  // Centered Confirmation + E-Sign Modal state before moving any stage forward
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    kind: 'TRANSITION' | 'CFO_VERIFY';
+    wf: any;
+    actionCode: string;
+    actionLabel: string;
+    nextStageName: string;
+    extraStageData?: Record<string, unknown>;
+    targetSendBack?: string;
+  } | null>(null);
+  const [confirmEsignDraft, setConfirmEsignDraft] = useState<string | null>(null);
+  const [showInlineEsignEditor, setShowInlineEsignEditor] = useState(false);
+
   // Active workflows (could include a primary workflow + an active change request workflow)
   const activeWorkflows = useMemo(
     () => workflowsList.filter((w) => w.status === 'ACTIVE' || w.status === 'REOPENED'),
@@ -149,7 +165,43 @@ export function TransactionDetailView({
     [masters, tx.projectId]
   );
 
-  const runTransition = async (wf: any, actionCode: string, extraStageData?: Record<string, unknown>, targetSendBack?: string) => {
+  const openConfirmModal = (params: {
+    kind: 'TRANSITION' | 'CFO_VERIFY';
+    wf: any;
+    actionCode: string;
+    actionLabel: string;
+    extraStageData?: Record<string, unknown>;
+    targetSendBack?: string;
+  }) => {
+    let nextStageName = 'Next Step';
+    if (params.kind === 'CFO_VERIFY') {
+      nextStageName = 'Customer Signature (Sale Deed)';
+    } else if (params.wf.stageDef) {
+      const nextCode =
+        params.actionCode === 'SKIP_BY_EXCEPTION'
+          ? params.wf.stageDef.skipTargetCode ?? params.wf.stageDef.nextStageCode
+          : params.wf.stageDef.nextStageCode;
+      if (nextCode) {
+        const nd = getStageDef(params.wf.workflowType as WorkflowType, nextCode, customStageOverrides);
+        nextStageName = nd?.name ?? nextCode;
+      }
+    }
+    const existingEsign: string | null = user?.esignDataUrl ?? null;
+    setConfirmEsignDraft(existingEsign);
+    setShowInlineEsignEditor(!existingEsign);
+    setPendingConfirm({
+      ...params,
+      nextStageName,
+    });
+  };
+
+  const runTransition = async (
+    wf: any,
+    actionCode: string,
+    extraStageData?: Record<string, unknown>,
+    targetSendBack?: string,
+    esignOverride?: string | null
+  ) => {
     setBusy(true);
     setBanner(null);
     try {
@@ -162,18 +214,27 @@ export function TransactionDetailView({
       if (actionCode === 'SEND_BACK') {
         payload.sendBackTarget = targetSendBack || sendBackTarget || wf.stageDef?.sendBackTargets?.[0];
       }
+      if (esignOverride && actionRequiresEsign(actionCode)) {
+        payload.esignDataUrl = esignOverride;
+      }
       const res = await authFetch(`/api/v1/workflows/${wf.id}/transition`, {
         method: 'POST',
         body: JSON.stringify(payload),
       });
       const json = await res.json();
       if (!res.ok) {
-        throw new Error(json?.error?.message ?? 'Workflow transition blocked by server rules.');
+        throw new Error(json?.error?.message ?? 'Could not move this step forward.');
       }
+      setPendingConfirm(null);
       setRemark('');
       setSendBackTarget('');
       setStageInputs({});
-      setBanner({ tone: 'success', message: `${actionCode.replace(/_/g, ' ')} recorded successfully.` });
+      setBanner({
+        tone: 'success',
+        message: actionRequiresEsign(actionCode)
+          ? `Confirmed and e-signature stamped. Moved to the next step.`
+          : `${actionCode.replace(/_/g, ' ')} saved.`,
+      });
       await onRefresh();
     } catch (err: any) {
       setBanner({ tone: 'error', message: err.message });
@@ -182,7 +243,7 @@ export function TransactionDetailView({
     }
   };
 
-  const handleCfoReceiptSubmit = async (wf: any) => {
+  const handleCfoReceiptSubmit = async (wf: any, esignOverride?: string | null) => {
     setBusy(true);
     setBanner(null);
     try {
@@ -206,17 +267,19 @@ export function TransactionDetailView({
             remark: loanCheque.remark,
           },
           remark: remark.trim(),
+          esignDataUrl: esignOverride || undefined,
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json?.error?.message ?? 'CFO verification failed.');
+      if (!res.ok) throw new Error(json?.error?.message ?? 'Payment check failed.');
+      setPendingConfirm(null);
       setRemark('');
       setBanner({
         tone: json.pendingCreated?.length > 0 ? 'warning' : 'success',
         message:
           json.pendingCreated?.length > 0
-            ? `CFO approved with ${json.pendingCreated.length} financial exception(s) created. Notifications sent to CFO, Management, and CRM.`
-            : 'CFO approved — all financial receipts confirmed.',
+            ? `Confirmed and e-signed with ${json.pendingCreated.length} unpaid item(s) flagged. CFO, Management, and CRM were alerted.`
+            : 'Confirmed and e-signed — all payments verified.',
       });
       await onRefresh();
     } catch (err: any) {
@@ -476,13 +539,15 @@ export function TransactionDetailView({
                         </select>
                       </td>
                       <td className="py-2 px-3">
-                        <input
-                          type="text"
-                          value={cfoRemarks[code] ?? ''}
-                          onChange={(e) => setCfoRemarks({ ...cfoRemarks, [code]: e.target.value })}
-                          placeholder="Optional note"
-                          className="w-full h-8 px-2 border border-slate-200 rounded text-xs"
-                        />
+                        <FieldTip tip={GLOSSARY.phOptionalNote}>
+                          <input
+                            type="text"
+                            value={cfoRemarks[code] ?? ''}
+                            onChange={(e) => setCfoRemarks({ ...cfoRemarks, [code]: e.target.value })}
+                            placeholder="Optional note"
+                            className="w-full h-8 px-2 border border-slate-200 rounded text-xs"
+                          />
+                        </FieldTip>
                       </td>
                     </tr>
                   );
@@ -503,54 +568,71 @@ export function TransactionDetailView({
             </label>
             {loanCheque.isAvailable && (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                <input
-                  type="date"
-                  value={loanCheque.chequeDate}
-                  onChange={(e) => setLoanCheque({ ...loanCheque, chequeDate: e.target.value })}
-                  className="h-8 px-2 border border-slate-300 rounded text-xs bg-white"
-                  placeholder="Cheque Date"
-                />
-                <input
-                  type="text"
-                  value={loanCheque.bankName}
-                  onChange={(e) => setLoanCheque({ ...loanCheque, bankName: e.target.value })}
-                  className="h-8 px-2 border border-slate-300 rounded text-xs bg-white"
-                  placeholder="Bank Name"
-                />
-                <input
-                  type="text"
-                  value={loanCheque.chequeNumber}
-                  onChange={(e) => setLoanCheque({ ...loanCheque, chequeNumber: e.target.value })}
-                  className="h-8 px-2 border border-slate-300 rounded text-xs bg-white"
-                  placeholder="Cheque / Document No."
-                />
-                <input
-                  type="number"
-                  value={loanCheque.amount}
-                  onChange={(e) => setLoanCheque({ ...loanCheque, amount: e.target.value })}
-                  className="h-8 px-2 border border-slate-300 rounded text-xs bg-white"
-                  placeholder="Amount (INR)"
-                />
+                <FieldTip tip={GLOSSARY.phLoanDate}>
+                  <input
+                    type="date"
+                    value={loanCheque.chequeDate}
+                    onChange={(e) => setLoanCheque({ ...loanCheque, chequeDate: e.target.value })}
+                    className="w-full h-8 px-2 border border-slate-300 rounded text-xs bg-white"
+                    placeholder="Cheque Date"
+                  />
+                </FieldTip>
+                <FieldTip tip={GLOSSARY.phLoanBank}>
+                  <input
+                    type="text"
+                    value={loanCheque.bankName}
+                    onChange={(e) => setLoanCheque({ ...loanCheque, bankName: e.target.value })}
+                    className="w-full h-8 px-2 border border-slate-300 rounded text-xs bg-white"
+                    placeholder="Bank Name"
+                  />
+                </FieldTip>
+                <FieldTip tip={GLOSSARY.phLoanChequeNo}>
+                  <input
+                    type="text"
+                    value={loanCheque.chequeNumber}
+                    onChange={(e) => setLoanCheque({ ...loanCheque, chequeNumber: e.target.value })}
+                    className="w-full h-8 px-2 border border-slate-300 rounded text-xs bg-white"
+                    placeholder="Cheque / Document No."
+                  />
+                </FieldTip>
+                <FieldTip tip={GLOSSARY.phLoanAmount}>
+                  <input
+                    type="number"
+                    value={loanCheque.amount}
+                    onChange={(e) => setLoanCheque({ ...loanCheque, amount: e.target.value })}
+                    className="w-full h-8 px-2 border border-slate-300 rounded text-xs bg-white"
+                    placeholder="Amount (INR)"
+                  />
+                </FieldTip>
               </div>
             )}
           </div>
 
-          <textarea
-            value={remark}
-            onChange={(e) => setRemark(e.target.value)}
-            rows={2}
-            placeholder="CFO verification remark (optional unless sending back)"
-            className="w-full px-3 py-2 border border-slate-300 rounded-md text-xs"
-          />
+          <FieldTip tip={GLOSSARY.phCfoRemark}>
+            <textarea
+              value={remark}
+              onChange={(e) => setRemark(e.target.value)}
+              rows={2}
+              placeholder="Note about payments (optional unless sending back)"
+              className="w-full px-3 py-2 border border-slate-300 rounded-md text-xs"
+            />
+          </FieldTip>
 
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={busy}
-              onClick={() => handleCfoReceiptSubmit(wf)}
+              onClick={() =>
+                openConfirmModal({
+                  kind: 'CFO_VERIFY',
+                  wf,
+                  actionCode: 'COMPLETE',
+                  actionLabel: 'Confirm Payments & Move Forward',
+                })
+              }
               className="px-4 py-2 text-xs font-medium text-white bg-[#1E3A5F] hover:bg-[#152C49] rounded-md cursor-pointer disabled:opacity-50"
             >
-              Complete CFO Financial Verification
+              Finish Payment Check &amp; E-Sign
             </button>
             {def.sendBackTargets?.length > 0 && (
               <button
@@ -559,7 +641,7 @@ export function TransactionDetailView({
                 onClick={() => runTransition(wf, 'SEND_BACK')}
                 className="px-4 py-2 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md cursor-pointer disabled:opacity-50"
               >
-                Send Back (Remark Required)
+                Send Back (Reason Required)
               </button>
             )}
           </div>
@@ -777,26 +859,36 @@ export function TransactionDetailView({
         )}
 
         <div>
-          <label className="block text-[11px] font-medium text-slate-600 mb-1">
-            Formal Workflow Remark {def.sendBackTargets?.length > 0 ? '(Mandatory for Send Back / Exceptions)' : '(Optional)'}
+          <label className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 mb-1">
+            Official Note {def.sendBackTargets?.length > 0 ? '(Required for Send Back / Skip)' : '(Optional)'}
+            <InfoHint tip={GLOSSARY.mandatoryRemark} />
           </label>
-          <textarea
-            value={remark}
-            onChange={(e) => setRemark(e.target.value)}
-            rows={2}
-            placeholder="Record formal approval note, Garvi remark, or mandatory Send Back reason..."
-            className="w-full px-3 py-2 border border-slate-300 rounded-md text-xs"
-          />
+          <FieldTip tip={GLOSSARY.phFormalRemark}>
+            <textarea
+              value={remark}
+              onChange={(e) => setRemark(e.target.value)}
+              rows={2}
+              placeholder="Write a short approval note, Garvi remark, or required Send Back reason..."
+              className="w-full px-3 py-2 border border-slate-300 rounded-md text-xs"
+            />
+          </FieldTip>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             disabled={busy}
-            onClick={() => runTransition(wf, def.forwardActionCode ?? 'COMPLETE')}
+            onClick={() =>
+              openConfirmModal({
+                kind: 'TRANSITION',
+                wf,
+                actionCode: def.forwardActionCode ?? 'COMPLETE',
+                actionLabel: def.actionLabel ?? 'Complete Step',
+              })
+            }
             className="px-4 py-2 text-xs font-medium text-white bg-[#1E3A5F] hover:bg-[#152C49] rounded-md cursor-pointer disabled:opacity-50"
           >
-            {def.actionLabel ?? 'Complete Stage'}
+            {def.actionLabel ?? 'Complete Step'}
           </button>
 
           {def.sendBackTargets?.length > 0 && (
@@ -814,10 +906,17 @@ export function TransactionDetailView({
             <button
               type="button"
               disabled={busy}
-              onClick={() => runTransition(wf, 'SKIP_BY_EXCEPTION')}
+              onClick={() =>
+                openConfirmModal({
+                  kind: 'TRANSITION',
+                  wf,
+                  actionCode: 'SKIP_BY_EXCEPTION',
+                  actionLabel: 'Management Permission to Skip Download',
+                })
+              }
               className="px-4 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer disabled:opacity-50"
             >
-              Management Permission to Skip Download
+              Skip Download (Management Only)
             </button>
           )}
         </div>
@@ -857,6 +956,8 @@ export function TransactionDetailView({
             actingNote: act?.isActingRole ? `Acting as ${ROLE_TITLES[act.nominalRoleCode as RoleCode] ?? act.nominalRoleCode}` : '',
             at: act?.createdAt ? formatDateTime(act.createdAt) : '—',
             remark: act?.remark || (wf?.status === 'SKIPPED_NOT_APPLICABLE' ? 'ATS Not Required — Direct Sale Deed' : '—'),
+            esignDataUrl: (act?.actionCode !== 'SEND_BACK' ? act?.esignDataUrl : null) ?? null,
+            esignCapturedAt: act?.esignCapturedAt ? formatDateTime(act.esignCapturedAt) : null,
           };
         });
     };
@@ -866,7 +967,38 @@ export function TransactionDetailView({
       { title: 'Agreement to Sale (ATS)', rows: buildRows('ATS') },
       { title: 'Sale Deed', rows: buildRows('SALE_DEED') },
     ];
-  }, [workflowsList, actions]);
+  }, [workflowsList, actions, resolvedDefs]);
+
+  // All signed stages up to the stage the document has reached (for printable signature strip)
+  const collectedSignatures = useMemo(() => {
+    const out: Array<{
+      id: string;
+      stage: string;
+      section: string;
+      userName: string;
+      role: string;
+      actingNote: string;
+      at: string;
+      esignDataUrl: string;
+    }> = [];
+    for (const sec of controlSheetSections) {
+      for (const r of sec.rows) {
+        if (r.esignDataUrl && r.status !== 'Pending' && r.status !== 'Sent Back') {
+          out.push({
+            id: `${sec.title}-${r.stage}`,
+            stage: r.stage,
+            section: sec.title,
+            userName: r.actualUser,
+            role: r.role,
+            actingNote: r.actingNote,
+            at: r.esignCapturedAt || r.at,
+            esignDataUrl: r.esignDataUrl,
+          });
+        }
+      }
+    }
+    return out;
+  }, [controlSheetSections]);
 
   const openExceptions = finExceptions.filter((e) => e.status === 'OPEN');
 
@@ -888,12 +1020,13 @@ export function TransactionDetailView({
             type="button"
             onClick={() => {
               setTab('CONTROL_SHEET');
-              setTimeout(() => window.print(), 100);
+              setTimeout(() => window.print(), 150);
             }}
             className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
-            <span>Print Control Sheet</span>
+            <span>Print Document</span>
+            <InfoHint tip={GLOSSARY.controlSheet} />
           </button>
           <button
             type="button"
@@ -1007,25 +1140,26 @@ export function TransactionDetailView({
       <div className="no-print flex items-center gap-1 border-b border-slate-200 overflow-x-auto">
         {(
           [
-            ['WORKFLOW', 'Workflow & Actions'],
-            ['CONTROL_SHEET', 'Control Sheet'],
-            ['TIMELINE', 'Timeline'],
-            ['DOCS_CUSTODY', `Docs & Custody (${docs.length})`],
-            ['FINANCIALS', `Financials${openExceptions.length ? ` (${openExceptions.length} Pending)` : ''}`],
-            ['COMMENTS_AUDIT', `Comments & Audit (${auditList.length})`],
-          ] as Array<[DetailTab, string]>
-        ).map(([key, label]) => (
+            ['WORKFLOW', 'Steps & Actions', GLOSSARY.workflow],
+            ['CONTROL_SHEET', 'Print Sheet', GLOSSARY.controlSheet],
+            ['TIMELINE', 'Timeline', GLOSSARY.timeline],
+            ['DOCS_CUSTODY', `Files & Folder (${docs.length})`, GLOSSARY.paperTracking],
+            ['FINANCIALS', `Payments${openExceptions.length ? ` (${openExceptions.length} Unpaid)` : ''}`, GLOSSARY.pendingPayment],
+            ['COMMENTS_AUDIT', `Notes & History (${auditList.length})`, GLOSSARY.permanentHistory],
+          ] as Array<[DetailTab, string, string]>
+        ).map(([key, label, tip]) => (
           <button
             key={key}
             type="button"
             onClick={() => setTab(key)}
-            className={`px-3.5 py-2.5 text-xs font-medium whitespace-nowrap border-b-2 transition-colors cursor-pointer ${
+            className={`px-3.5 py-2.5 text-xs font-medium whitespace-nowrap border-b-2 inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
               tab === key
                 ? 'border-[#1E3A5F] text-[#1E3A5F]'
                 : 'border-transparent text-slate-500 hover:text-slate-900'
             }`}
           >
-            {label}
+            <span>{label}</span>
+            <InfoHint tip={tip} />
           </button>
         ))}
       </div>
@@ -1176,23 +1310,26 @@ export function TransactionDetailView({
           </div>
 
           {controlSheetSections.map((sec) => (
-            <div key={sec.title} className="space-y-2">
+            <div key={sec.title} className="space-y-2 print-avoid-break">
               <h3 className="text-xs font-semibold text-slate-800">{sec.title}</h3>
               <div className="overflow-x-auto border border-slate-200 rounded-md">
                 <table className="w-full text-xs text-left border-collapse">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
-                      <th className="py-2 px-3">Checkpoint</th>
+                      <th className="py-2 px-3">Step</th>
                       <th className="py-2 px-3">Role</th>
                       <th className="py-2 px-3">Status</th>
-                      <th className="py-2 px-3">Actual User</th>
-                      <th className="py-2 px-3">Date/Time</th>
-                      <th className="py-2 px-3">Remark</th>
+                      <th className="py-2 px-3">Done By</th>
+                      <th className="py-2 px-3">Date / Time</th>
+                      <th className="py-2 px-3">
+                        <span className="inline-flex items-center gap-1">E-Signature <span className="no-print"><InfoHint tip={GLOSSARY.esign} /></span></span>
+                      </th>
+                      <th className="py-2 px-3">Note</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {sec.rows.map((r) => (
-                      <tr key={r.stage}>
+                      <tr key={r.stage} className="print-avoid-break">
                         <td className="py-2 px-3 font-medium text-slate-900">{r.stage}</td>
                         <td className="py-2 px-3 text-slate-600">{r.role}</td>
                         <td className="py-2 px-3"><StatusText status={r.status} /></td>
@@ -1201,6 +1338,17 @@ export function TransactionDetailView({
                           {r.actingNote && <div className="text-[10px] text-amber-700">{r.actingNote}</div>}
                         </td>
                         <td className="py-2 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">{r.at}</td>
+                        <td className="py-2 px-3 min-w-[120px]">
+                          {r.esignDataUrl ? (
+                            <img
+                              src={r.esignDataUrl}
+                              alt={`Signature of ${r.actualUser}`}
+                              className="h-9 max-w-[115px] object-contain bg-white border-b border-slate-300"
+                            />
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
                         <td className="py-2 px-3 text-slate-600">{r.remark}</td>
                       </tr>
                     ))}
@@ -1209,6 +1357,50 @@ export function TransactionDetailView({
               </div>
             </div>
           ))}
+
+          {/* Printable E-Signature Strip showing all employees signed up to the stage reached so far */}
+          <div className="border-t border-slate-200 pt-5 space-y-3 print-avoid-break">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-slate-900">
+                <TermHelp tip={GLOSSARY.esign} underline={false}>
+                  Signatures Collected So Far ({collectedSignatures.length})
+                </TermHelp>
+              </h3>
+              <span className="text-[11px] text-slate-500">
+                Shows every employee who has signed up to the current stage reached.
+              </span>
+            </div>
+            {collectedSignatures.length === 0 ? (
+              <div className="text-xs text-slate-500 border border-dashed border-slate-200 rounded-md px-4 py-5 text-center">
+                No stages have been e-signed yet. Signatures will appear here automatically as each step is confirmed.
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                {collectedSignatures.map((sig) => (
+                  <div
+                    key={sig.id}
+                    className="border border-slate-200 rounded-md p-3 bg-white flex flex-col justify-between print-avoid-break"
+                  >
+                    <div className="h-14 flex items-center justify-center border-b border-slate-300 pb-1.5">
+                      <img
+                        src={sig.esignDataUrl}
+                        alt={`E-signature of ${sig.userName}`}
+                        className="max-h-12 max-w-full object-contain"
+                      />
+                    </div>
+                    <div className="pt-2 text-[11px] leading-snug">
+                      <div className="font-semibold text-slate-900 truncate">{sig.userName}</div>
+                      <div className="text-slate-600 truncate">
+                        {sig.role}{sig.actingNote ? ` (${sig.actingNote})` : ''}
+                      </div>
+                      <div className="text-slate-500 truncate mt-0.5">{sig.stage}</div>
+                      <div className="font-mono text-[10px] text-slate-400 mt-0.5">{sig.at}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1890,6 +2082,117 @@ export function TransactionDetailView({
               </button>
             </div>
           </form>
+        </Modal>
+      )}
+
+      {/* Centered Confirmation + Automatic E-Signature Stamping Pop-Up */}
+      {pendingConfirm && (
+        <Modal
+          title="Confirm & Stamp E-Signature"
+          subtitle="Please double-check before moving this file forward. Once confirmed, your e-signature is permanently added to this step."
+          helpTip={GLOSSARY.confirmAndSign}
+          onClose={() => !busy && setPendingConfirm(null)}
+          maxWidth="max-w-md"
+        >
+          <div className="space-y-4 text-xs">
+            <div className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">Deal</span>
+                <span className="font-semibold text-slate-900 text-right">{tx.unitNumber} — {tx.customerName}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">Action</span>
+                <span className="font-medium text-[#1E3A5F] text-right">{pendingConfirm.actionLabel}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">Moves From</span>
+                <span className="text-slate-800 text-right">{pendingConfirm.wf.stageDef?.name ?? pendingConfirm.wf.currentStageCode}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">Moves To</span>
+                <span className="font-semibold text-emerald-700 text-right">{pendingConfirm.nextStageName}</span>
+              </div>
+              {remark.trim() && (
+                <div className="pt-1.5 border-t border-slate-200">
+                  <span className="text-slate-500">Note: </span>
+                  <span className="text-slate-800">{remark.trim()}</span>
+                </div>
+              )}
+            </div>
+
+            {showInlineEsignEditor || !confirmEsignDraft ? (
+              <div className="space-y-2">
+                {!user?.esignDataUrl && (
+                  <p className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5">
+                    You do not have a saved e-signature yet. Upload or draw it below — it will be saved to your profile and stamped automatically.
+                  </p>
+                )}
+                <ESignUploader
+                  value={confirmEsignDraft}
+                  onChange={setConfirmEsignDraft}
+                  label="Your E-Signature"
+                  required
+                  compact
+                  idPrefix="confirm-stage-esign"
+                />
+              </div>
+            ) : (
+              <div className="rounded-md border border-slate-200 bg-white p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-slate-700">E-Signature That Will Be Stamped</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowInlineEsignEditor(true)}
+                    className="text-[11px] font-medium text-[#1E3A5F] hover:underline cursor-pointer"
+                  >
+                    Change
+                  </button>
+                </div>
+                <div className="flex h-16 items-center justify-center border-b border-dashed border-slate-300 bg-white">
+                  <img
+                    src={confirmEsignDraft}
+                    alt="Your e-signature"
+                    className="max-h-14 max-w-[240px] object-contain"
+                  />
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Signed by <span className="font-medium text-slate-800">{user?.name}</span> · automatically shown on the printed document.
+                </p>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setPendingConfirm(null)}
+                className="px-3.5 py-2 font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy || !confirmEsignDraft}
+                onClick={() => {
+                  const inlineToSave = showInlineEsignEditor || !user?.esignDataUrl ? confirmEsignDraft : undefined;
+                  if (pendingConfirm.kind === 'CFO_VERIFY') {
+                    handleCfoReceiptSubmit(pendingConfirm.wf, inlineToSave);
+                  } else {
+                    runTransition(
+                      pendingConfirm.wf,
+                      pendingConfirm.actionCode,
+                      pendingConfirm.extraStageData,
+                      pendingConfirm.targetSendBack,
+                      inlineToSave
+                    );
+                  }
+                }}
+                className="px-4 py-2 font-semibold text-white bg-[#1E3A5F] hover:bg-[#152C49] rounded-md cursor-pointer disabled:opacity-50"
+              >
+                {busy ? 'Confirming...' : 'Confirm & Stamp E-Sign'}
+              </button>
+            </div>
+          </div>
         </Modal>
       )}
     </div>

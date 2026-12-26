@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { ArrowRight } from 'lucide-react';
-import { EmptyState, LoadingRows, StatusText } from './ui.tsx';
+import { EmptyState, InfoHint, LoadingRows, StatusText } from './ui.tsx';
 import { ROLE_TITLES, type RoleCode } from '../shared/types.ts';
+import { GLOSSARY } from '../shared/glossary.ts';
 
 export function TasksView({
   myTasks,
@@ -24,9 +25,9 @@ export function TasksView({
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-900">Task Queues</h1>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900">My Tasks</h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Active role queue for <span className="font-medium text-slate-800">{roleLabel}</span> — including permitted acting and delegated tasks.
+            Files waiting for <span className="font-medium text-slate-800">{roleLabel}</span> — including cover work and temporary handovers.
           </p>
         </div>
 
@@ -69,14 +70,20 @@ export function TasksView({
             <table className="w-full text-xs text-left border-collapse min-w-[920px]">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-medium">
-                  <th className="py-2.5 px-4">Project · Unit</th>
-                  <th className="py-2.5 px-3">Customer</th>
+                  <th className="py-2.5 px-4">Project · Flat</th>
+                  <th className="py-2.5 px-3">Buyer</th>
                   <th className="py-2.5 px-3">Document</th>
-                  <th className="py-2.5 px-3">Stage</th>
-                  <th className="py-2.5 px-3">Responsible Role</th>
-                  <th className="py-2.5 px-3">Physical Holder</th>
-                  <th className="py-2.5 px-3 text-right">Days Pending</th>
-                  <th className="py-2.5 px-3">Action Required</th>
+                  <th className="py-2.5 px-3">
+                    <span className="inline-flex items-center gap-1">Current Step <InfoHint tip={GLOSSARY.stage} /></span>
+                  </th>
+                  <th className="py-2.5 px-3">
+                    <span className="inline-flex items-center gap-1">Job Role <InfoHint tip={GLOSSARY.roleTitle} /></span>
+                  </th>
+                  <th className="py-2.5 px-3">
+                    <span className="inline-flex items-center gap-1">Paper File With <InfoHint tip={GLOSSARY.paperTracking} /></span>
+                  </th>
+                  <th className="py-2.5 px-3 text-right">Days Waiting</th>
+                  <th className="py-2.5 px-3">Next Action</th>
                   <th className="py-2.5 px-4 text-right">Open</th>
                 </tr>
               </thead>

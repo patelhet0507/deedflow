@@ -1,5 +1,8 @@
 import React from 'react';
 import { X } from 'lucide-react';
+import { InfoHint, TermHelp, FieldTip } from './HelpTooltip.tsx';
+
+export { InfoHint, TermHelp, FieldTip };
 
 /** Semantic unboxed text status label (zero pill spam; accessible hue + explicit text). */
 export function StatusText({ status, className = '' }: { status: string; className?: string }) {
@@ -24,12 +27,14 @@ export function KpiMetric({
   value,
   sub,
   tone = 'default',
+  helpTip,
   onClick,
 }: {
   label: string;
   value: string | number;
   sub?: string;
   tone?: 'default' | 'accent' | 'warning' | 'danger' | 'success';
+  helpTip?: string;
   onClick?: () => void;
 }) {
   const valueColor =
@@ -43,31 +48,46 @@ export function KpiMetric({
       ? 'text-[#1E3A5F]'
       : 'text-slate-900';
 
-  const Tag = onClick ? 'button' : 'div';
   return (
-    <Tag
-      type={onClick ? 'button' : undefined}
+    <div
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
       onClick={onClick}
+      onKeyDown={
+        onClick
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onClick();
+              }
+            }
+          : undefined
+      }
       className={`text-left bg-white border border-slate-200 rounded-lg px-4 py-3.5 transition-colors ${
-        onClick ? 'hover:border-slate-300 hover:bg-slate-50 cursor-pointer' : ''
+        onClick ? 'hover:border-slate-300 hover:bg-slate-50 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1E3A5F]' : ''
       }`}
     >
-      <div className="text-xs font-medium text-slate-500 truncate">{label}</div>
+      <div className="flex items-center gap-1 text-xs font-medium text-slate-500">
+        <span className="truncate">{label}</span>
+        {helpTip && <InfoHint tip={helpTip} label={`Explain ${label}`} />}
+      </div>
       <div className={`mt-1 text-2xl font-semibold tracking-tight font-mono tabular-nums ${valueColor}`}>{value}</div>
       {sub && <div className="mt-0.5 text-xs text-slate-500 truncate">{sub}</div>}
-    </Tag>
+    </div>
   );
 }
 
 export function Modal({
   title,
   subtitle,
+  helpTip,
   onClose,
   children,
   maxWidth = 'max-w-2xl',
 }: {
   title: string;
   subtitle?: string;
+  helpTip?: string;
   onClose: () => void;
   children: React.ReactNode;
   maxWidth?: string;
@@ -77,7 +97,10 @@ export function Modal({
       <div className={`w-full ${maxWidth} max-h-[90vh] flex flex-col bg-white border border-slate-200 rounded-lg shadow-lg`}>
         <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-slate-200">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">{title}</h2>
+            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-1.5">
+              <span>{title}</span>
+              {helpTip && <InfoHint tip={helpTip} label={`Explain ${title}`} />}
+            </h2>
             {subtitle && <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>}
           </div>
           <button

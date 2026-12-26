@@ -1,5 +1,8 @@
 import React, { useState } from 'react';
 import { ShieldCheck, FileCheck2, Scale, Landmark, Mail, Lock, User } from 'lucide-react';
+import { GLOSSARY } from '../shared/glossary.ts';
+import { FieldTip, TermHelp } from './HelpTooltip.tsx';
+import { ESignUploader } from './ESignUploader.tsx';
 
 type AuthMode = 'SIGN_IN' | 'SIGN_UP';
 
@@ -15,7 +18,7 @@ export function SignedOutScreen({
 }: {
   onGoogleSignIn: () => void;
   onEmailSignIn: (email: string, password: string) => Promise<void>;
-  onEmailSignUp: (name: string, email: string, password: string) => Promise<void>;
+  onEmailSignUp: (name: string, email: string, password: string, esignDataUrl: string) => Promise<void>;
   onResetPassword: (email: string) => Promise<void>;
   isSigningIn: boolean;
   notice: string | null;
@@ -27,6 +30,7 @@ export function SignedOutScreen({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [esignDataUrl, setEsignDataUrl] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
   const switchMode = (next: AuthMode) => {
@@ -53,7 +57,11 @@ export function SignedOutScreen({
         setLocalError('Passwords do not match.');
         return;
       }
-      await onEmailSignUp(name.trim(), email.trim(), password);
+      if (!esignDataUrl) {
+        setLocalError('Please upload or draw your e-signature before creating your profile.');
+        return;
+      }
+      await onEmailSignUp(name.trim(), email.trim(), password, esignDataUrl);
     } else {
       await onEmailSignIn(email.trim(), password);
     }
@@ -75,48 +83,72 @@ export function SignedOutScreen({
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col justify-between">
       <header className="w-full px-6 md:px-10 py-5 flex items-center justify-between gap-4 border-b border-slate-200 bg-white">
         <div className="text-lg font-bold tracking-tight text-[#0F172A] whitespace-nowrap shrink-0">DeedFlow</div>
-        <div className="hidden sm:block text-xs text-slate-500 truncate">Real Estate Document Workflow & Transaction Control</div>
+        <div className="hidden sm:block text-xs text-slate-500 truncate">Simple Tracking for Property Bookings, Agreements &amp; Sale Deeds</div>
       </header>
 
       <main className="flex-1 flex items-center justify-center px-6 py-8 lg:py-12">
         <div className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
           <div className="lg:col-span-7 flex flex-col justify-center order-2 lg:order-1">
-            <p className="text-xs font-semibold text-[#1E3A5F] tracking-wide">Enterprise Transaction Control</p>
+            <p className="text-xs font-semibold text-[#1E3A5F] tracking-wide">Property Paperwork Made Simple</p>
             <h1 className="mt-2 text-3xl md:text-4xl font-semibold tracking-tight text-slate-900 leading-tight [text-wrap:balance]">
-              End-to-end control for Allocation, ATS, and Sale Deed workflows.
+              Track every{' '}
+              <TermHelp tip={GLOSSARY.allocation}>Booking</TermHelp>,{' '}
+              <TermHelp tip={GLOSSARY.ats}>ATS</TermHelp>, and{' '}
+              <TermHelp tip={GLOSSARY.saleDeed}>Sale Deed</TermHelp>{' '}
+              in one place.
             </h1>
             <p className="mt-4 text-sm text-slate-600 leading-relaxed max-w-xl">
-              Replace paper control sheets with a role-based workflow engine connecting CRM, CSO, Management, Legal, CFO, and Admin Executive — while keeping physical legal documents, financial locks, custody logs, and immutable audit trails synchronized.
+              Replace messy paper checklists with one clear tracker shared by Sales (CRM), CSO, Management, Legal, Finance (CFO), and Admin. Hover over any underlined word or input box to see what it means.
             </p>
 
-            <div className="mt-8 grid grid-cols-2 gap-x-6 gap-y-4 border-t border-slate-200 pt-6">
+            <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4 border-t border-slate-200 pt-6">
               <div>
                 <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-                  <Scale className="w-3.5 h-3.5 text-[#1E3A5F]" />
-                  <span>Three Separate Approvals</span>
+                  <Scale className="w-3.5 h-3.5 text-[#1E3A5F] shrink-0" />
+                  <TermHelp tip={GLOSSARY.threeApprovals} underline={false}>
+                    3 Separate Approvals
+                  </TermHelp>
                 </div>
-                <p className="mt-1 text-xs text-slate-500">Independent gates for Allocation, ATS, and Sale Deed execution.</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Management approves Booking, ATS, and Sale Deed one by one.
+                </p>
               </div>
               <div>
                 <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-                  <Landmark className="w-3.5 h-3.5 text-[#1E3A5F]" />
-                  <span>Financial Lock & Exceptions</span>
+                  <Landmark className="w-3.5 h-3.5 text-[#1E3A5F] shrink-0" />
+                  <TermHelp tip={GLOSSARY.moneyLock} underline={false}>
+                    Price Lock &amp; Unpaid Alerts
+                  </TermHelp>
                 </div>
-                <p className="mt-1 text-xs text-slate-500">Baseline amounts lock after approval; pending receipts stay tracked post-registration.</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Prices lock after booking approval. Any unpaid fees stay flagged until paid.
+                </p>
               </div>
               <div>
                 <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-                  <FileCheck2 className="w-3.5 h-3.5 text-[#1E3A5F]" />
-                  <span>Physical Custody & Drive</span>
+                  <FileCheck2 className="w-3.5 h-3.5 text-[#1E3A5F] shrink-0" />
+                  <TermHelp tip={GLOSSARY.paperTracking} underline={false}>
+                    Paper File Tracking
+                  </TermHelp>
                 </div>
-                <p className="mt-1 text-xs text-slate-500">Track document holder separately from workflow stage with versioned archives.</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Always see who holds the physical folder, with scans backed up safely in Drive.
+                </p>
               </div>
               <div>
                 <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-                  <ShieldCheck className="w-3.5 h-3.5 text-[#1E3A5F]" />
-                  <span>Immutable Audit Trail</span>
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#1E3A5F] shrink-0" />
+                  <TermHelp tip={GLOSSARY.permanentHistory} underline={false}>
+                    Permanent History
+                  </TermHelp>
                 </div>
-                <p className="mt-1 text-xs text-slate-500">No hard deletes, no Reject shortcuts — Send Back requires mandatory remarks.</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Nothing is deleted. Mistakes are fixed using{' '}
+                  <TermHelp tip={GLOSSARY.sendBack} className="text-slate-700 font-medium">
+                    Send Back
+                  </TermHelp>{' '}
+                  with a short reason.
+                </p>
               </div>
             </div>
           </div>
@@ -149,12 +181,12 @@ export function SignedOutScreen({
               </div>
 
               <h2 className="text-base font-semibold text-slate-900">
-                {mode === 'SIGN_IN' ? 'Sign in to workspace' : 'Create your account'}
+                {mode === 'SIGN_IN' ? 'Sign in to DeedFlow' : 'Create your account'}
               </h2>
               <p className="mt-1 text-xs text-slate-500 leading-relaxed">
                 {mode === 'SIGN_IN'
-                  ? 'Use your email and password or continue with Google.'
-                  : 'Register with your email and password. Your assigned role is synced automatically.'}
+                  ? 'Enter your email and password, or use Google.'
+                  : 'Sign up with your email. Your team role is added automatically.'}
               </p>
 
               {displayedError && (
@@ -175,19 +207,21 @@ export function SignedOutScreen({
                     <label htmlFor="auth-name" className="block text-[11px] font-medium text-slate-600 mb-1">
                       Full Name
                     </label>
-                    <div className="relative">
-                      <User className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        id="auth-name"
-                        type="text"
-                        required
-                        autoComplete="name"
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        placeholder="Your full name"
-                        className="w-full h-10 pl-9 pr-3 text-xs border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#1E3A5F]"
-                      />
-                    </div>
+                    <FieldTip tip={GLOSSARY.phAuthName}>
+                      <div className="relative">
+                        <User className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="auth-name"
+                          type="text"
+                          required
+                          autoComplete="name"
+                          value={name}
+                          onChange={(e) => setName(e.target.value)}
+                          placeholder="Your full name"
+                          className="w-full h-10 pl-9 pr-3 text-xs border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#1E3A5F]"
+                        />
+                      </div>
+                    </FieldTip>
                   </div>
                 )}
 
@@ -195,19 +229,21 @@ export function SignedOutScreen({
                   <label htmlFor="auth-email" className="block text-[11px] font-medium text-slate-600 mb-1">
                     Email address
                   </label>
-                  <div className="relative">
-                    <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      id="auth-email"
-                      type="email"
-                      required
-                      autoComplete="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="name@company.com"
-                      className="w-full h-10 pl-9 pr-3 text-xs border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#1E3A5F]"
-                    />
-                  </div>
+                  <FieldTip tip={GLOSSARY.phAuthEmail}>
+                    <div className="relative">
+                      <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="auth-email"
+                        type="email"
+                        required
+                        autoComplete="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="name@company.com"
+                        className="w-full h-10 pl-9 pr-3 text-xs border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#1E3A5F]"
+                      />
+                    </div>
+                  </FieldTip>
                 </div>
 
                 <div>
@@ -226,42 +262,58 @@ export function SignedOutScreen({
                       </button>
                     )}
                   </div>
-                  <div className="relative">
-                    <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      id="auth-password"
-                      type="password"
-                      required
-                      minLength={6}
-                      autoComplete={mode === 'SIGN_IN' ? 'current-password' : 'new-password'}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder={mode === 'SIGN_UP' ? 'At least 6 characters' : 'Enter your password'}
-                      className="w-full h-10 pl-9 pr-3 text-xs border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#1E3A5F]"
-                    />
-                  </div>
-                </div>
-
-                {mode === 'SIGN_UP' && (
-                  <div>
-                    <label htmlFor="auth-confirm-password" className="block text-[11px] font-medium text-slate-600 mb-1">
-                      Confirm Password
-                    </label>
+                  <FieldTip tip={mode === 'SIGN_UP' ? GLOSSARY.phAuthPasswordSignUp : GLOSSARY.phAuthPasswordSignIn}>
                     <div className="relative">
-                      <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
-                        id="auth-confirm-password"
+                        id="auth-password"
                         type="password"
                         required
                         minLength={6}
-                        autoComplete="new-password"
-                        value={confirmPassword}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
-                        placeholder="Re-enter your password"
+                        autoComplete={mode === 'SIGN_IN' ? 'current-password' : 'new-password'}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder={mode === 'SIGN_UP' ? 'At least 6 characters' : 'Enter your password'}
                         className="w-full h-10 pl-9 pr-3 text-xs border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#1E3A5F]"
                       />
                     </div>
-                  </div>
+                  </FieldTip>
+                </div>
+
+                {mode === 'SIGN_UP' && (
+                  <>
+                    <div>
+                      <label htmlFor="auth-confirm-password" className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Confirm Password
+                      </label>
+                      <FieldTip tip={GLOSSARY.phAuthConfirmPassword}>
+                        <div className="relative">
+                          <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            id="auth-confirm-password"
+                            type="password"
+                            required
+                            minLength={6}
+                            autoComplete="new-password"
+                            value={confirmPassword}
+                            onChange={(e) => setConfirmPassword(e.target.value)}
+                            placeholder="Re-enter your password"
+                            className="w-full h-10 pl-9 pr-3 text-xs border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#1E3A5F]"
+                          />
+                        </div>
+                      </FieldTip>
+                    </div>
+                    <div className="pt-1">
+                      <ESignUploader
+                        value={esignDataUrl}
+                        onChange={setEsignDataUrl}
+                        label="Your E-Signature"
+                        required
+                        compact
+                        idPrefix="signup-esign"
+                      />
+                    </div>
+                  </>
                 )}
 
                 <button
@@ -301,7 +353,9 @@ export function SignedOutScreen({
               </button>
 
               <p className="mt-4 text-[11px] text-slate-400 text-center">
-                Role titles govern every stage · Actual logged-in user recorded in audit trail
+                <TermHelp tip={GLOSSARY.roleTitle} underline={false} className="justify-center">
+                  Roles run each step · Your name is saved in history
+                </TermHelp>
               </p>
             </div>
           </div>
@@ -309,8 +363,8 @@ export function SignedOutScreen({
       </main>
 
       <footer className="px-6 md:px-10 py-4 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-        <span>DeedFlow Transaction Control</span>
-        <span>Cloud SQL PostgreSQL · Role-Based Access Control · Immutable Audit</span>
+        <span>DeedFlow</span>
+        <span>Safe cloud storage · Role-based access · Permanent history</span>
       </footer>
     </div>
   );

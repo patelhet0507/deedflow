@@ -2,7 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Download } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import { REPORT_DEFINITIONS, type ReportKey } from '../shared/types.ts';
-import { AlertBanner, LoadingRows } from './ui.tsx';
+import { AlertBanner, FieldTip, LoadingRows } from './ui.tsx';
+import { GLOSSARY } from '../shared/glossary.ts';
 
 export function ReportsView() {
   const [selectedKey, setSelectedKey] = useState<ReportKey>('workflow-pending');
@@ -62,8 +63,8 @@ export function ReportsView() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-900">Reports & Exports</h1>
-          <p className="text-xs text-slate-500 mt-0.5">All 19 standard operational, financial, legal, custody, and governance reports.</p>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900">Reports &amp; Downloads</h1>
+          <p className="text-xs text-slate-500 mt-0.5">All 19 built-in reports for bookings, waiting files, payments, paper folders, and changes.</p>
         </div>
         <button
           type="button"
@@ -101,13 +102,15 @@ export function ReportsView() {
             <h2 className="text-sm font-semibold text-slate-900">
               {report?.title ?? REPORT_DEFINITIONS.find((r) => r.key === selectedKey)?.title} ({rows.length})
             </h2>
-            <input
-              type="search"
-              value={filterText}
-              onChange={(e) => setFilterText(e.target.value)}
-              placeholder="Filter rows..."
-              className="h-8 px-3 border border-slate-200 rounded-md text-xs bg-white w-56"
-            />
+            <FieldTip tip={GLOSSARY.phReportFilter}>
+              <input
+                type="search"
+                value={filterText}
+                onChange={(e) => setFilterText(e.target.value)}
+                placeholder="Filter rows..."
+                className="h-8 px-3 border border-slate-200 rounded-md text-xs bg-white w-56"
+              />
+            </FieldTip>
           </div>
 
           {loading ? (

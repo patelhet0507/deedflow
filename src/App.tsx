@@ -9,6 +9,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  PenTool,
   Search,
   Settings,
   ShieldCheck,
@@ -35,7 +36,9 @@ import { AuditView } from './components/AuditView.tsx';
 import { AdminView } from './components/AdminView.tsx';
 import { NotificationsDrawer } from './components/NotificationsDrawer.tsx';
 import { WorkflowDesignerView } from './components/WorkflowDesignerView.tsx';
-import { AlertBanner, LoadingRows } from './components/ui.tsx';
+import { ESignUploader } from './components/ESignUploader.tsx';
+import { AlertBanner, FieldTip, LoadingRows, Modal } from './components/ui.tsx';
+import { GLOSSARY } from './shared/glossary.ts';
 
 type ActiveView = 'DASHBOARD' | 'TASKS' | 'FINANCIAL' | 'REPORTS' | 'AUDIT' | 'WORKFLOW_FLOWS' | 'ADMIN' | 'TRANSACTION';
 
@@ -63,6 +66,9 @@ export default function App() {
   const [searchResults, setSearchResults] = useState<any[] | null>(null);
   const [newAllocOpen, setNewAllocOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [esignModalOpen, setEsignModalOpen] = useState(false);
+  const [myEsignDraft, setMyEsignDraft] = useState<string | null>(null);
+  const [savingEsign, setSavingEsign] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [loadingData, setLoadingData] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
@@ -186,17 +192,48 @@ export default function App() {
     }
   };
 
-  const handleEmailSignUp = async (name: string, email: string, password: string) => {
+  const handleEmailSignUp = async (name: string, email: string, password: string, esignDataUrl: string) => {
     setSigningIn(true);
     setAuthNotice(null);
     setAuthSuccess(null);
     try {
       await signUpWithEmail(name, email, password);
+      const esignRes = await authFetch('/api/v1/auth/me/esign', {
+        method: 'PUT',
+        body: JSON.stringify({ esignDataUrl }),
+      });
+      if (!esignRes.ok) {
+        const ej = await esignRes.json().catch(() => null);
+        setGlobalError(ej?.error?.message ?? 'Account created, but e-signature upload failed. Please upload it from My E-Sign.');
+      }
       await loadWorkspace();
     } catch (err: any) {
       setAuthNotice(formatAuthError(err));
     } finally {
       setSigningIn(false);
+    }
+  };
+
+  const handleSaveMyEsign = async () => {
+    if (!myEsignDraft) {
+      setGlobalError('Please upload or draw your e-signature before saving.');
+      return;
+    }
+    setSavingEsign(true);
+    setGlobalError(null);
+    try {
+      const res = await authFetch('/api/v1/auth/me/esign', {
+        method: 'PUT',
+        body: JSON.stringify({ esignDataUrl: myEsignDraft }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.error?.message ?? 'Could not save e-signature.');
+      setMe((prev: any) => (prev ? { ...prev, hasEsign: true, esignDataUrl: json.esignDataUrl, esignUpdatedAt: json.esignUpdatedAt } : prev));
+      setEsignModalOpen(false);
+    } catch (err: any) {
+      setGlobalError(err.message);
+    } finally {
+      setSavingEsign(false);
     }
   };
 
@@ -282,13 +319,13 @@ export default function App() {
   const canManageWorkflows = Boolean(me?.canManageWorkflows);
 
   const navItems: Array<{ key: ActiveView; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { key: 'DASHBOARD', label: 'Dashboard', icon: LayoutDashboard },
+    { key: 'DASHBOARD', label: 'Overview', icon: LayoutDashboard },
     { key: 'TASKS', label: `My Tasks (${tasksData.myTasks.length})`, icon: CheckSquare },
-    { key: 'FINANCIAL', label: 'Financials', icon: Landmark },
+    { key: 'FINANCIAL', label: 'Payments', icon: Landmark },
     { key: 'REPORTS', label: 'Reports', icon: FileBarChart2 },
-    { key: 'AUDIT', label: 'Audit Trail', icon: ShieldCheck },
-    ...(canManageWorkflows ? [{ key: 'WORKFLOW_FLOWS' as ActiveView, label: 'Workflow Flows', icon: GitBranch }] : []),
-    ...(isSuperAdmin ? [{ key: 'ADMIN' as ActiveView, label: 'Admin', icon: Settings }] : []),
+    { key: 'AUDIT', label: 'History Log', icon: ShieldCheck },
+    ...(canManageWorkflows ? [{ key: 'WORKFLOW_FLOWS' as ActiveView, label: 'Edit Steps', icon: GitBranch }] : []),
+    ...(isSuperAdmin ? [{ key: 'ADMIN' as ActiveView, label: 'Admin & Users', icon: Settings }] : []),
   ];
 
   const breadcrumb =
@@ -342,6 +379,26 @@ export default function App() {
           </div>
           <button
             type="button"
+            onClick={() => {
+              setMyEsignDraft(me?.esignDataUrl ?? null);
+              setEsignModalOpen(true);
+            }}
+            className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
+              me?.hasEsign
+                ? 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+            }`}
+          >
+            <span className="inline-flex items-center gap-2 truncate">
+              <PenTool className="w-3.5 h-3.5 shrink-0" />
+              <span>{me?.hasEsign ? 'My E-Sign' : 'Upload E-Sign'}</span>
+            </span>
+            <span className={`text-[10px] font-medium ${me?.hasEsign ? 'text-emerald-700' : 'text-amber-700'}`}>
+              {me?.hasEsign ? 'Saved' : 'Needed'}
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={() => logOut()}
             className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded-md cursor-pointer"
           >
@@ -385,7 +442,19 @@ export default function App() {
                 );
               })}
             </nav>
-            <div className="p-4 border-t border-slate-200">
+            <div className="p-4 border-t border-slate-200 space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setMyEsignDraft(me?.esignDataUrl ?? null);
+                  setEsignModalOpen(true);
+                }}
+                className="w-full py-2 text-xs font-medium text-[#1E3A5F] border border-slate-200 rounded-md cursor-pointer inline-flex items-center justify-center gap-1.5"
+              >
+                <PenTool className="w-3.5 h-3.5" />
+                <span>{me?.hasEsign ? 'My E-Sign (Saved)' : 'Upload E-Sign (Needed)'}</span>
+              </button>
               <button type="button" onClick={() => logOut()} className="w-full py-2 text-xs font-medium text-slate-600 border border-slate-200 rounded-md cursor-pointer">
                 Sign out
               </button>
@@ -414,17 +483,19 @@ export default function App() {
 
           <div className="flex items-center gap-2.5 shrink-0">
             <form onSubmit={handleSearch} className="relative hidden sm:block">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  if (!e.target.value.trim()) setSearchResults(null);
-                }}
-                placeholder="Search unit, customer, SRO..."
-                className="h-8 pl-8 pr-3 w-52 md:w-64 text-xs border border-slate-200 rounded-md bg-slate-50 focus:bg-white focus:outline-none focus:border-[#1E3A5F]"
-              />
+              <FieldTip tip={GLOSSARY.phGlobalSearch} className="w-52 md:w-64">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    if (!e.target.value.trim()) setSearchResults(null);
+                  }}
+                  placeholder="Search flat, buyer, office..."
+                  className="h-8 pl-8 pr-3 w-full text-xs border border-slate-200 rounded-md bg-slate-50 focus:bg-white focus:outline-none focus:border-[#1E3A5F]"
+                />
+              </FieldTip>
             </form>
 
             <button
@@ -565,6 +636,42 @@ export default function App() {
           onMarkAllRead={handleMarkAllRead}
           onOpenTransaction={loadTransaction}
         />
+      )}
+
+      {esignModalOpen && (
+        <Modal
+          title="My E-Signature"
+          subtitle="This signature is automatically stamped every time you confirm completing a step, and appears on the printed document."
+          helpTip={GLOSSARY.esign}
+          onClose={() => setEsignModalOpen(false)}
+        >
+          <div className="space-y-4">
+            <ESignUploader
+              value={myEsignDraft}
+              onChange={setMyEsignDraft}
+              label="Signature Image"
+              required
+              idPrefix="my-esign"
+            />
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setEsignModalOpen(false)}
+                className="px-3.5 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingEsign || !myEsignDraft}
+                onClick={handleSaveMyEsign}
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#1E3A5F] hover:bg-[#152C49] rounded-md cursor-pointer disabled:opacity-50"
+              >
+                {savingEsign ? 'Saving...' : 'Save E-Signature'}
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
     </div>
   );

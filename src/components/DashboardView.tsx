@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { ArrowRight, Plus } from 'lucide-react';
-import { KpiMetric, LoadingRows, StatusText } from './ui.tsx';
+import { InfoHint, KpiMetric, LoadingRows, StatusText, TermHelp } from './ui.tsx';
 import { formatDate } from '../shared/types.ts';
+import { GLOSSARY } from '../shared/glossary.ts';
 
 export function DashboardView({
   data,
@@ -56,9 +57,9 @@ export function DashboardView({
   const chartData = projects.map((p) => ({
     name: p.code,
     Available: p.available,
-    'In Process': p.pending,
-    Completed: p.completed,
-    'Fin. Exception': p.financialExceptions,
+    'In Progress': p.pending,
+    Done: p.completed,
+    'Unpaid Fees': p.financialExceptions,
   }));
 
   return (
@@ -66,9 +67,9 @@ export function DashboardView({
       {/* Header Row */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-900">Executive Operations Dashboard</h1>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900">Overview Dashboard</h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Live status across projects, units, workflow queues, physical custody, and financial exceptions.
+            See where every flat is, who needs to act next, who holds the paper folder, and which payments are still unpaid.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -77,7 +78,7 @@ export function DashboardView({
             onClick={onOpenFinancialDashboard}
             className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
           >
-            Financial Dashboard
+            Payment Summary
           </button>
           {canCreateAllocation && (
             <button
@@ -86,37 +87,69 @@ export function DashboardView({
               className="px-3.5 py-2 text-xs font-medium text-white bg-[#1E3A5F] hover:bg-[#152C49] rounded-md flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>New Allocation</span>
+              <span>New Booking</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* §78 Unit Summary Strip */}
+      {/* Unit Summary Strip */}
       <section>
-        <div className="text-xs font-semibold text-slate-500 mb-2.5">Unit Summary</div>
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 mb-2.5">
+          <span>Unit Summary</span>
+          <InfoHint tip="Counts update automatically from each deal's current step. Nobody edits unit status manually." />
+        </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-          <KpiMetric label="Total Units" value={u.totalUnits} sub={`${u.available} available`} />
-          <KpiMetric label="Allocation Pending" value={u.allocationPending} tone={u.allocationPending > 0 ? 'accent' : 'default'} />
-          <KpiMetric label="ATS in Process / Reg." value={u.ats} tone="accent" />
-          <KpiMetric label="Sale Deed Active" value={u.saleDeed} sub={`${u.directSaleDeed} direct SD`} />
-          <KpiMetric label="Completed" value={u.completed} tone="success" />
           <KpiMetric
-            label="Financial Exceptions"
+            label="Total Units"
+            value={u.totalUnits}
+            sub={`${u.available} available`}
+            helpTip="Total flats/units across all active projects."
+          />
+          <KpiMetric
+            label="Booking Waiting"
+            value={u.allocationPending}
+            tone={u.allocationPending > 0 ? 'accent' : 'default'}
+            helpTip={GLOSSARY.allocation}
+          />
+          <KpiMetric
+            label="ATS in Progress"
+            value={u.ats}
+            tone="accent"
+            helpTip={GLOSSARY.ats}
+          />
+          <KpiMetric
+            label="Sale Deed Active"
+            value={u.saleDeed}
+            sub={`${u.directSaleDeed} direct`}
+            helpTip={GLOSSARY.saleDeed}
+          />
+          <KpiMetric
+            label="Completed"
+            value={u.completed}
+            tone="success"
+            helpTip="Units where paperwork, payments, and buyer handover are all finished."
+          />
+          <KpiMetric
+            label="Unpaid Items"
             value={ex.financialExceptions}
             sub={`${u.financialExceptions} unit(s) open`}
             tone={ex.financialExceptions > 0 ? 'warning' : 'default'}
+            helpTip={GLOSSARY.pendingPayment}
             onClick={onOpenFinancialDashboard}
           />
         </div>
       </section>
 
-      {/* §78 Workflow Pending by Role + Exception Summary */}
+      {/* Chart + Queue by Role */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-5 flex flex-col">
           <div className="flex items-center justify-between gap-2 mb-4">
-            <h2 className="text-sm font-semibold text-slate-900">Project-Wise Unit Distribution</h2>
-            <span className="text-xs text-slate-400">Units by derived workflow state</span>
+            <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+              <span>Units by Project</span>
+              <InfoHint tip="Compares how many units are free, in progress, done, or have unpaid fees in each project." />
+            </h2>
+            <span className="text-xs text-slate-400">Updates automatically</span>
           </div>
           <div className="h-56 w-full">
             <ResponsiveContainer width="100%" height="100%">
@@ -127,9 +160,9 @@ export function DashboardView({
                 <Tooltip contentStyle={{ fontSize: 12, borderRadius: 6, borderColor: '#E2E8F0' }} />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
                 <Bar dataKey="Available" fill="#CBD5E1" radius={[3, 3, 0, 0]} />
-                <Bar dataKey="In Process" fill="#1E3A5F" radius={[3, 3, 0, 0]} />
-                <Bar dataKey="Completed" fill="#16A34A" radius={[3, 3, 0, 0]} />
-                <Bar dataKey="Fin. Exception" fill="#D97706" radius={[3, 3, 0, 0]} />
+                <Bar dataKey="In Progress" fill="#1E3A5F" radius={[3, 3, 0, 0]} />
+                <Bar dataKey="Done" fill="#16A34A" radius={[3, 3, 0, 0]} />
+                <Bar dataKey="Unpaid Fees" fill="#D97706" radius={[3, 3, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -137,8 +170,11 @@ export function DashboardView({
 
         <div className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-5 flex flex-col">
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-semibold text-slate-900">Pending Queue by Role</h2>
-            <span className="text-xs text-slate-400">Active stages</span>
+            <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+              <span>Waiting by Team Role</span>
+              <InfoHint tip="Shows how many deals are currently waiting for each job role to take action." />
+            </h2>
+            <span className="text-xs text-slate-400">Open tasks</span>
           </div>
           <div className="divide-y divide-slate-100 flex-1">
             {roleQueue.map((r) => (
@@ -156,33 +192,55 @@ export function DashboardView({
             ))}
           </div>
           <div className="mt-3 pt-3 border-t border-slate-100 grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11px] text-slate-500">
-            <div className="flex justify-between"><span>Direct Sale Deeds</span><span className="font-mono tabular-nums text-slate-800">{ex.directSaleDeed}</span></div>
-            <div className="flex justify-between"><span>Mgmt Overrides</span><span className="font-mono tabular-nums text-slate-800">{ex.managementOverrides}</span></div>
-            <div className="flex justify-between"><span>Acting-Role Actions</span><span className="font-mono tabular-nums text-slate-800">{ex.legalManagerActingCases}</span></div>
-            <div className="flex justify-between"><span>SA Fin. Changes</span><span className="font-mono tabular-nums text-slate-800">{ex.superAdminFinancialChanges}</span></div>
+            <div className="flex justify-between gap-1">
+              <TermHelp tip={GLOSSARY.directSaleDeed} underline={false}>Direct Deeds</TermHelp>
+              <span className="font-mono tabular-nums text-slate-800">{ex.directSaleDeed}</span>
+            </div>
+            <div className="flex justify-between gap-1">
+              <TermHelp tip={GLOSSARY.skipDownload} underline={false}>Skipped Downloads</TermHelp>
+              <span className="font-mono tabular-nums text-slate-800">{ex.managementOverrides}</span>
+            </div>
+            <div className="flex justify-between gap-1">
+              <TermHelp tip={GLOSSARY.actingRole} underline={false}>Cover Approvals</TermHelp>
+              <span className="font-mono tabular-nums text-slate-800">{ex.legalManagerActingCases}</span>
+            </div>
+            <div className="flex justify-between gap-1">
+              <TermHelp tip={GLOSSARY.moneyLock} underline={false}>Price Edits</TermHelp>
+              <span className="font-mono tabular-nums text-slate-800">{ex.superAdminFinancialChanges}</span>
+            </div>
           </div>
         </div>
       </div>
 
-      {/* §79 Project-Wise Summary Table */}
+      {/* Project-Wise Summary Table */}
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-slate-900">Project-Wise Summary</h2>
-          <span className="text-xs text-slate-400">Click a project row to filter unit table below</span>
+        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-slate-900">Summary by Project</h2>
+          <span className="text-xs text-slate-400">Click any project row to filter the unit list below</span>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-left border-collapse">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-medium">
                 <th className="py-2.5 px-4">Project</th>
-                <th className="py-2.5 px-3">BU Status</th>
-                <th className="py-2.5 px-3">Direct SD</th>
+                <th className="py-2.5 px-3">
+                  <TermHelp tip={GLOSSARY.buStatus} underline={false}>Permit (BU)</TermHelp>
+                </th>
+                <th className="py-2.5 px-3">
+                  <TermHelp tip={GLOSSARY.directSaleDeed} underline={false}>Direct Deed</TermHelp>
+                </th>
                 <th className="py-2.5 px-3 text-right">Total</th>
-                <th className="py-2.5 px-3 text-right">Available</th>
-                <th className="py-2.5 px-3 text-right">ATS</th>
-                <th className="py-2.5 px-3 text-right">Sale Deed</th>
-                <th className="py-2.5 px-3 text-right">Completed</th>
-                <th className="py-2.5 px-4 text-right">Fin. Exc.</th>
+                <th className="py-2.5 px-3 text-right">Free</th>
+                <th className="py-2.5 px-3 text-right">
+                  <TermHelp tip={GLOSSARY.ats} underline={false}>ATS</TermHelp>
+                </th>
+                <th className="py-2.5 px-3 text-right">
+                  <TermHelp tip={GLOSSARY.saleDeed} underline={false}>Sale Deed</TermHelp>
+                </th>
+                <th className="py-2.5 px-3 text-right">Done</th>
+                <th className="py-2.5 px-4 text-right">
+                  <TermHelp tip={GLOSSARY.pendingPayment} underline={false}>Unpaid</TermHelp>
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -196,7 +254,7 @@ export function DashboardView({
                     {p.name} <span className="text-slate-400 font-mono font-normal">· {p.code}</span>
                   </td>
                   <td className="py-2.5 px-3 text-slate-600">{p.projectStatus}</td>
-                  <td className="py-2.5 px-3 text-slate-600">{p.directSaleDeedApplicable ? 'Enabled' : 'No'}</td>
+                  <td className="py-2.5 px-3 text-slate-600">{p.directSaleDeedApplicable ? 'Allowed' : 'No'}</td>
                   <td className="py-2.5 px-3 text-right font-mono tabular-nums">{p.totalUnits}</td>
                   <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-500">{p.available}</td>
                   <td className="py-2.5 px-3 text-right font-mono tabular-nums">{p.ats}</td>
@@ -212,18 +270,18 @@ export function DashboardView({
         </div>
       </section>
 
-      {/* §80 Unit-Wise Operational Table */}
+      {/* Unit-Wise Operational Table */}
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <h2 className="text-sm font-semibold text-slate-900">Unit-Wise Transaction Status</h2>
+            <h2 className="text-sm font-semibold text-slate-900">All Deals by Unit</h2>
             {selectedProjectId !== 'ALL' && (
               <button
                 type="button"
                 onClick={() => setSelectedProjectId('ALL')}
                 className="text-xs text-[#1E3A5F] underline cursor-pointer"
               >
-                Clear project filter
+                Show all projects
               </button>
             )}
           </div>
@@ -231,9 +289,9 @@ export function DashboardView({
             {(
               [
                 ['ALL', 'All'],
-                ['PENDING', 'Active'],
-                ['EXCEPTIONS', 'Fin. Exceptions'],
-                ['DIRECT_SD', 'Direct SD'],
+                ['PENDING', 'In Progress'],
+                ['EXCEPTIONS', 'Unpaid Fees'],
+                ['DIRECT_SD', 'Direct Deed'],
               ] as const
             ).map(([k, label]) => (
               <button
@@ -254,14 +312,26 @@ export function DashboardView({
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-medium">
                 <th className="py-2.5 px-4">Project · Unit</th>
-                <th className="py-2.5 px-3">Customer</th>
-                <th className="py-2.5 px-3">Flow</th>
-                <th className="py-2.5 px-3">Current Stage</th>
-                <th className="py-2.5 px-3">Responsible</th>
-                <th className="py-2.5 px-3">Physical Holder</th>
-                <th className="py-2.5 px-3 text-right">Days</th>
-                <th className="py-2.5 px-3">Financial</th>
-                <th className="py-2.5 px-3">Overall</th>
+                <th className="py-2.5 px-3">Buyer</th>
+                <th className="py-2.5 px-3">
+                  <TermHelp tip={GLOSSARY.workflow} underline={false}>Track</TermHelp>
+                </th>
+                <th className="py-2.5 px-3">
+                  <TermHelp tip={GLOSSARY.stage} underline={false}>Current Step</TermHelp>
+                </th>
+                <th className="py-2.5 px-3">Who Acts Next</th>
+                <th className="py-2.5 px-3">
+                  <TermHelp tip={GLOSSARY.paperTracking} underline={false}>Paper File With</TermHelp>
+                </th>
+                <th className="py-2.5 px-3 text-right">
+                  <TermHelp tip="Number of days this deal has waited at the current step." underline={false}>Days</TermHelp>
+                </th>
+                <th className="py-2.5 px-3">
+                  <TermHelp tip="Whether all required fees have been received and confirmed." underline={false}>Payments</TermHelp>
+                </th>
+                <th className="py-2.5 px-3">
+                  <TermHelp tip="Combined status of paperwork, payments, and handover." underline={false}>Overall</TermHelp>
+                </th>
                 <th className="py-2.5 px-4 text-right">Open</th>
               </tr>
             </thead>
@@ -269,7 +339,7 @@ export function DashboardView({
               {filteredUnits.length === 0 && (
                 <tr>
                   <td colSpan={10} className="py-8 text-center text-slate-400">
-                    No transactions match this filter.
+                    No deals match this filter.
                   </td>
                 </tr>
               )}
@@ -285,7 +355,7 @@ export function DashboardView({
                   </td>
                   <td className="py-2.5 px-3 text-slate-800 max-w-[180px] truncate">{t.customerName}</td>
                   <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">
-                    {t.isDirectSaleDeed ? 'Direct Sale Deed' : t.activeWorkflow?.workflowType ?? 'Normal ATS'}
+                    {t.isDirectSaleDeed ? 'Direct Sale Deed' : t.activeWorkflow?.workflowType?.replace(/_/g, ' ') ?? 'Normal ATS'}
                   </td>
                   <td className="py-2.5 px-3 text-slate-700 max-w-[190px] truncate">
                     {t.activeWorkflow ? t.activeWorkflow.stageName : t.workflowStatus}

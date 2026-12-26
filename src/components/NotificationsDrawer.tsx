@@ -20,8 +20,8 @@ export function NotificationsDrawer({
       <div className="w-full max-w-md bg-white h-full border-l border-slate-200 flex flex-col shadow-xl">
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">Notifications</h2>
-            <p className="text-[11px] text-slate-500">In-app alerts always remain available even if email delivery fails.</p>
+            <h2 className="text-sm font-semibold text-slate-900">Alerts</h2>
+            <p className="text-[11px] text-slate-500">These alerts stay here even if an email fails to send.</p>
           </div>
           <div className="flex items-center gap-2">
             <button

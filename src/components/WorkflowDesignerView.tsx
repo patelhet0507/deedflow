@@ -36,7 +36,8 @@ import {
   type StageDefinition,
   type WorkflowDefinitionSpec,
 } from '../shared/workflowEngine.ts';
-import { AlertBanner, LoadingRows, Modal } from './ui.tsx';
+import { GLOSSARY } from '../shared/glossary.ts';
+import { AlertBanner, FieldTip, InfoHint, LoadingRows, Modal, TermHelp } from './ui.tsx';
 
 interface WorkflowTemplateRow {
   id: string;
@@ -477,9 +478,12 @@ export function WorkflowDesignerView({
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-slate-900">Workflow Flows & Templates</h1>
+          <h1 className="text-xl font-bold tracking-tight text-slate-900 flex items-center gap-2">
+            <span>Edit Steps & Templates</span>
+            <InfoHint tip={GLOSSARY.workflowTemplate} />
+          </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Customize stage sequence, assigned roles, acting permissions, and send-back paths. Mandatory Management approvals and the no-Reject rule remain locked.
+            Change the order of steps, pick who handles each step, and set send-back rules. Required Management approvals and the no-Reject rule stay locked.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -490,7 +494,8 @@ export function WorkflowDesignerView({
               className="h-9 px-3 text-xs font-medium border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Shield className="w-3.5 h-3.5" />
-              <span>Designated Roles ({designatedRoles.length})</span>
+              <span>Who Can Edit ({designatedRoles.length})</span>
+              <InfoHint tip={GLOSSARY.designatedRoles} />
             </button>
           )}
         </div>
@@ -503,9 +508,9 @@ export function WorkflowDesignerView({
         <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">Who Can Edit Flows & Templates</h2>
+              <h2 className="text-sm font-semibold text-slate-900">Who Can Edit Steps & Templates</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Super Admin and Admin Executive always have access. Select additional roles authorized to modify workflows or manage saved templates.
+                Super Admin and Admin Executive always have access. Pick extra roles allowed to change steps or manage saved templates.
               </p>
             </div>
             <span className="text-[11px] font-medium text-slate-500">Super Admin Only</span>
@@ -588,7 +593,7 @@ export function WorkflowDesignerView({
                   className="h-8 px-2.5 text-xs font-medium border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 rounded-md inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Add Stage</span>
+                  <span>Add Step</span>
                 </button>
                 <button
                   type="button"
@@ -745,89 +750,115 @@ export function WorkflowDesignerView({
                       <div className="px-4 pb-4 pt-2 border-t border-slate-100 bg-slate-50/50 space-y-4 text-xs">
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
-                            <label className="block text-[11px] font-medium text-slate-600 mb-1">Stage Name *</label>
-                            <input
-                              type="text"
-                              value={stage.name}
-                              onChange={(e) => updateStage(idx, { name: e.target.value })}
-                              className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white text-xs"
-                            />
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Step Name * <InfoHint tip="Plain name shown to users on the deal checklist and timeline." className="ml-0.5" />
+                            </label>
+                            <FieldTip tip="Type a short, easy name for this step (for example: Manager Check).">
+                              <input
+                                type="text"
+                                value={stage.name}
+                                onChange={(e) => updateStage(idx, { name: e.target.value })}
+                                placeholder="e.g. Manager Check"
+                                className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white text-xs"
+                              />
+                            </FieldTip>
                           </div>
                           <div>
-                            <label className="block text-[11px] font-medium text-slate-600 mb-1">Stage Code</label>
-                            <input
-                              type="text"
-                              value={stage.code}
-                              disabled={isLocked}
-                              onChange={(e) => {
-                                const code = e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, '_');
-                                const oldCode = stage.code;
-                                setDraftStages((prev) =>
-                                  cloneStages(prev).map((item, i) => {
-                                    if (i === idx) return { ...item, code };
-                                    return {
-                                      ...item,
-                                      nextStageOnForward: item.nextStageOnForward === oldCode ? code : item.nextStageOnForward,
-                                      sendBackTargets: (item.sendBackTargets ?? []).map((t) => (t === oldCode ? code : t)),
-                                    };
-                                  })
-                                );
-                                setExpandedCode(code);
-                                setDirty(true);
-                              }}
-                              className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white disabled:bg-slate-100 font-mono text-xs"
-                            />
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              <TermHelp tip={GLOSSARY.stageCode}>Step Code</TermHelp>
+                            </label>
+                            <FieldTip tip={GLOSSARY.stageCode}>
+                              <input
+                                type="text"
+                                value={stage.code}
+                                disabled={isLocked}
+                                onChange={(e) => {
+                                  const code = e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+                                  const oldCode = stage.code;
+                                  setDraftStages((prev) =>
+                                    cloneStages(prev).map((item, i) => {
+                                      if (i === idx) return { ...item, code };
+                                      return {
+                                        ...item,
+                                        nextStageOnForward: item.nextStageOnForward === oldCode ? code : item.nextStageOnForward,
+                                        sendBackTargets: (item.sendBackTargets ?? []).map((t) => (t === oldCode ? code : t)),
+                                      };
+                                    })
+                                  );
+                                  setExpandedCode(code);
+                                  setDirty(true);
+                                }}
+                                placeholder="e.g. ALLOC_CHECK"
+                                className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white disabled:bg-slate-100 font-mono text-xs"
+                              />
+                            </FieldTip>
                           </div>
                           <div>
-                            <label className="block text-[11px] font-medium text-slate-600 mb-1">Nominal Role</label>
-                            <select
-                              value={stage.nominalRole}
-                              disabled={isProtectedGate}
-                              onChange={(e) => updateStage(idx, { nominalRole: e.target.value as RoleCode })}
-                              className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white disabled:bg-slate-100 text-xs"
-                            >
-                              {ROLE_CODES.filter((r) => r !== 'SUPER_ADMIN').map((rc) => (
-                                <option key={rc} value={rc}>{ROLE_TITLES[rc]}</option>
-                              ))}
-                            </select>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              <TermHelp tip={GLOSSARY.nominalRole}>Main Role</TermHelp>
+                            </label>
+                            <FieldTip tip={GLOSSARY.nominalRole}>
+                              <select
+                                value={stage.nominalRole}
+                                disabled={isProtectedGate}
+                                onChange={(e) => updateStage(idx, { nominalRole: e.target.value as RoleCode })}
+                                className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white disabled:bg-slate-100 text-xs"
+                              >
+                                {ROLE_CODES.filter((r) => r !== 'SUPER_ADMIN').map((rc) => (
+                                  <option key={rc} value={rc}>{ROLE_TITLES[rc]}</option>
+                                ))}
+                              </select>
+                            </FieldTip>
                           </div>
 
                           {!stage.isTerminal && (
                             <>
                               <div>
-                                <label className="block text-[11px] font-medium text-slate-600 mb-1">Forward Action</label>
-                                <select
-                                  value={stage.forwardActionCode ?? 'APPROVE'}
-                                  onChange={(e) => updateStage(idx, { forwardActionCode: e.target.value as ActionCode })}
-                                  className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white text-xs"
-                                >
-                                  {FORWARD_ACTION_OPTIONS.map((opt) => (
-                                    <option key={opt.value} value={opt.value}>{opt.label}</option>
-                                  ))}
-                                </select>
+                                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                  <TermHelp tip={GLOSSARY.forwardAction}>Button Action</TermHelp>
+                                </label>
+                                <FieldTip tip={GLOSSARY.forwardAction}>
+                                  <select
+                                    value={stage.forwardActionCode ?? 'APPROVE'}
+                                    onChange={(e) => updateStage(idx, { forwardActionCode: e.target.value as ActionCode })}
+                                    className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white text-xs"
+                                  >
+                                    {FORWARD_ACTION_OPTIONS.map((opt) => (
+                                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                    ))}
+                                  </select>
+                                </FieldTip>
                               </div>
                               <div>
-                                <label className="block text-[11px] font-medium text-slate-600 mb-1">Action Button Label</label>
-                                <input
-                                  type="text"
-                                  value={stage.actionLabel ?? ''}
-                                  onChange={(e) => updateStage(idx, { actionLabel: e.target.value })}
-                                  placeholder="e.g., Approve & Forward"
-                                  className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white text-xs"
-                                />
+                                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                  Button Text <InfoHint tip={GLOSSARY.phActionLabel} className="ml-0.5" />
+                                </label>
+                                <FieldTip tip={GLOSSARY.phActionLabel}>
+                                  <input
+                                    type="text"
+                                    value={stage.actionLabel ?? ''}
+                                    onChange={(e) => updateStage(idx, { actionLabel: e.target.value })}
+                                    placeholder="e.g., Approve & Send Next"
+                                    className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white text-xs"
+                                  />
+                                </FieldTip>
                               </div>
                               <div>
-                                <label className="block text-[11px] font-medium text-slate-600 mb-1">Next Stage on Forward</label>
-                                <select
-                                  value={stage.nextStageOnForward ?? ''}
-                                  onChange={(e) => updateStage(idx, { nextStageOnForward: e.target.value })}
-                                  className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white text-xs"
-                                >
-                                  <option value="">Select next stage...</option>
-                                  {otherStages.map((o) => (
-                                    <option key={o.code} value={o.code}>{o.name} ({o.code})</option>
-                                  ))}
-                                </select>
+                                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                  Next Step After Confirm <InfoHint tip="Which step the deal jumps to automatically once this step is confirmed." className="ml-0.5" />
+                                </label>
+                                <FieldTip tip="Pick the next step that should open automatically after this step is completed.">
+                                  <select
+                                    value={stage.nextStageOnForward ?? ''}
+                                    onChange={(e) => updateStage(idx, { nextStageOnForward: e.target.value })}
+                                    className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white text-xs"
+                                  >
+                                    <option value="">Select next step...</option>
+                                    {otherStages.map((o) => (
+                                      <option key={o.code} value={o.code}>{o.name} ({o.code})</option>
+                                    ))}
+                                  </select>
+                                </FieldTip>
                               </div>
                             </>
                           )}
@@ -837,8 +868,9 @@ export function WorkflowDesignerView({
                           <>
                             {/* Send-Back Targets */}
                             <div>
-                              <div className="text-[11px] font-medium text-slate-600 mb-1.5">
-                                Permitted Send-Back Targets (mandatory remark required — no Reject action)
+                              <div className="text-[11px] font-medium text-slate-600 mb-1.5 flex items-center gap-1.5">
+                                <TermHelp tip={GLOSSARY.sendBackTargets}>Allowed Send-Back Steps</TermHelp>
+                                <span className="text-slate-400 font-normal">(reason required — no Reject button)</span>
                               </div>
                               <div className="flex flex-wrap gap-2">
                                 {otherStages.filter((o) => !o.isTerminal).map((o) => {
@@ -866,7 +898,7 @@ export function WorkflowDesignerView({
                             {/* Standing Acting Roles */}
                             <div>
                               <div className="text-[11px] font-medium text-slate-600 mb-1.5">
-                                Standing Acting Roles (permitted even without formal delegation)
+                                <TermHelp tip={GLOSSARY.standingActing}>Backup Roles (Can Always Step In)</TermHelp>
                               </div>
                               <div className="flex flex-wrap gap-2">
                                 {ROLE_CODES.filter((r) => r !== 'SUPER_ADMIN' && r !== stage.nominalRole).map((rc) => {
@@ -963,13 +995,15 @@ export function WorkflowDesignerView({
 
             {/* Publish Footer */}
             <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-              <input
-                type="text"
-                value={publishNote}
-                onChange={(e) => setPublishNote(e.target.value)}
-                placeholder="Optional audit note describing this change..."
-                className="flex-1 min-w-[220px] h-9 px-3 border border-slate-300 rounded-md text-xs bg-white"
-              />
+              <FieldTip tip={GLOSSARY.phFlowAuditNote} className="flex-1 min-w-[220px]">
+                <input
+                  type="text"
+                  value={publishNote}
+                  onChange={(e) => setPublishNote(e.target.value)}
+                  placeholder="Optional note explaining why you changed these steps..."
+                  className="w-full h-9 px-3 border border-slate-300 rounded-md text-xs bg-white"
+                />
+              </FieldTip>
               <button
                 type="button"
                 onClick={handlePublishLive}
@@ -977,7 +1011,7 @@ export function WorkflowDesignerView({
                 className="h-9 px-4 bg-[#1E3A5F] hover:bg-[#162D4A] disabled:opacity-50 text-white text-xs font-medium rounded-md inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>Publish Live Flow</span>
+                <span>Make Flow Live</span>
               </button>
             </div>
           </div>
@@ -988,8 +1022,11 @@ export function WorkflowDesignerView({
           <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
             <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">Saved Templates</h2>
-                <p className="text-[11px] text-slate-500 mt-0.5">Reusable workflow configurations</p>
+                <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                  <span>Saved Templates</span>
+                  <InfoHint tip={GLOSSARY.workflowTemplate} />
+                </h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">Reusable step-by-step setups</p>
               </div>
               <button
                 type="button"
@@ -1125,28 +1162,36 @@ export function WorkflowDesignerView({
             )}
 
             <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">Template Name *</label>
-              <input
-                required
-                minLength={2}
-                maxLength={100}
-                value={tplName}
-                onChange={(e) => setTplName(e.target.value)}
-                placeholder="e.g., Fast-Track Sale Deed Review"
-                className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white"
-              />
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                Template Name * <InfoHint tip={GLOSSARY.phTemplateName} className="ml-0.5" />
+              </label>
+              <FieldTip tip={GLOSSARY.phTemplateName}>
+                <input
+                  required
+                  minLength={2}
+                  maxLength={100}
+                  value={tplName}
+                  onChange={(e) => setTplName(e.target.value)}
+                  placeholder="e.g., Fast Sale Deed Check"
+                  className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white"
+                />
+              </FieldTip>
             </div>
 
             <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">Description</label>
-              <textarea
-                rows={3}
-                maxLength={400}
-                value={tplDesc}
-                onChange={(e) => setTplDesc(e.target.value)}
-                placeholder="When should teams apply this template?"
-                className="w-full p-2.5 border border-slate-300 rounded-md bg-white"
-              />
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                Short Description <InfoHint tip={GLOSSARY.phTemplateDesc} className="ml-0.5" />
+              </label>
+              <FieldTip tip={GLOSSARY.phTemplateDesc}>
+                <textarea
+                  rows={3}
+                  maxLength={400}
+                  value={tplDesc}
+                  onChange={(e) => setTplDesc(e.target.value)}
+                  placeholder="When should the team use this template?"
+                  className="w-full p-2.5 border border-slate-300 rounded-md bg-white"
+                />
+              </FieldTip>
             </div>
 
             {!(tplUpdateExisting && loadedTemplate && !loadedTemplate.isSystemDefault) && (

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { RefreshCw, UserPlus } from 'lucide-react';
+import { RefreshCw, UserPlus, PenTool } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import {
   ALLOWED_DELEGATION_MATRIX,
@@ -11,7 +11,9 @@ import {
   type BookedByClassification,
   type RoleCode,
 } from '../shared/types.ts';
-import { AlertBanner, StatusText } from './ui.tsx';
+import { GLOSSARY } from '../shared/glossary.ts';
+import { ESignUploader } from './ESignUploader.tsx';
+import { AlertBanner, FieldTip, InfoHint, Modal, StatusText, TermHelp } from './ui.tsx';
 
 type AdminTab = 'MASTERS' | 'USERS' | 'DELEGATIONS' | 'AUTOMATION';
 
@@ -64,6 +66,9 @@ export function AdminView({
   const [newUserEmail, setNewUserEmail] = useState('');
   const [newUserPassword, setNewUserPassword] = useState('');
   const [newUserRoles, setNewUserRoles] = useState<RoleCode[]>(['CRM']);
+  const [newUserEsign, setNewUserEsign] = useState<string | null>(null);
+  const [editingEsignUser, setEditingEsignUser] = useState<any | null>(null);
+  const [editingEsignDraft, setEditingEsignDraft] = useState<string | null>(null);
 
   // Outbox & Settings
   const [outbox, setOutbox] = useState<any[]>([]);
@@ -128,9 +133,9 @@ export function AdminView({
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight text-slate-900">Administration & Governance</h1>
+        <h1 className="text-xl font-semibold tracking-tight text-slate-900">Admin &amp; Users</h1>
         <p className="text-xs text-slate-500 mt-0.5">
-          Manage masters, user roles, formal delegations, email outbox retries, daily 10:00 AM pendency reports, and test failure gates.
+          Manage buildings, flats, team members, e-signatures, temporary handovers, and automatic email reports.
         </p>
       </div>
 
@@ -139,21 +144,22 @@ export function AdminView({
       <div className="flex items-center gap-1 border-b border-slate-200 overflow-x-auto">
         {(
           [
-            ['MASTERS', 'Masters & Units'],
-            ['USERS', 'Users & Roles'],
-            ['DELEGATIONS', 'Delegations'],
-            ['AUTOMATION', 'Outbox, Schedule & Settings'],
-          ] as Array<[AdminTab, string]>
-        ).map(([k, label]) => (
+            ['MASTERS', 'Projects & Flats', GLOSSARY.rera],
+            ['USERS', 'Team & E-Signs', GLOSSARY.esign],
+            ['DELEGATIONS', 'Leave Handovers', GLOSSARY.delegation],
+            ['AUTOMATION', 'Emails & Reports', GLOSSARY.dailyReport],
+          ] as Array<[AdminTab, string, string]>
+        ).map(([k, label, tip]) => (
           <button
             key={k}
             type="button"
             onClick={() => setTab(k)}
-            className={`px-3.5 py-2.5 text-xs font-medium whitespace-nowrap border-b-2 cursor-pointer ${
+            className={`px-3.5 py-2.5 text-xs font-medium whitespace-nowrap border-b-2 inline-flex items-center gap-1.5 cursor-pointer ${
               tab === k ? 'border-[#1E3A5F] text-[#1E3A5F]' : 'border-transparent text-slate-500 hover:text-slate-900'
             }`}
           >
-            {label}
+            <span>{label}</span>
+            <InfoHint tip={tip} />
           </button>
         ))}
       </div>
@@ -183,12 +189,18 @@ export function AdminView({
               }}
               className="grid grid-cols-2 gap-2"
             >
-              <input required placeholder="Project Name" value={projName} onChange={(e) => setProjName(e.target.value)} className="h-9 px-2.5 border border-slate-300 rounded-md" />
-              <input required placeholder="Code (e.g. SKY)" value={projCode} onChange={(e) => setProjCode(e.target.value)} className="h-9 px-2.5 border border-slate-300 rounded-md font-mono" />
-              <input placeholder="RERA Number" value={projRera} onChange={(e) => setProjRera(e.target.value)} className="h-9 px-2.5 border border-slate-300 rounded-md" />
+              <FieldTip tip={GLOSSARY.phProjectName}>
+                <input required placeholder="Project Name" value={projName} onChange={(e) => setProjName(e.target.value)} className="w-full h-9 px-2.5 border border-slate-300 rounded-md" />
+              </FieldTip>
+              <FieldTip tip={GLOSSARY.phProjectCode}>
+                <input required placeholder="Short Code (e.g. SKY)" value={projCode} onChange={(e) => setProjCode(e.target.value)} className="w-full h-9 px-2.5 border border-slate-300 rounded-md font-mono" />
+              </FieldTip>
+              <FieldTip tip={GLOSSARY.phReraNumber}>
+                <input placeholder="RERA Number" value={projRera} onChange={(e) => setProjRera(e.target.value)} className="w-full h-9 px-2.5 border border-slate-300 rounded-md" />
+              </FieldTip>
               <label className="flex items-center gap-2 text-slate-700">
                 <input type="checkbox" checked={projDirectSd} onChange={(e) => setProjDirectSd(e.target.checked)} />
-                <span>Allow Direct Sale Deed</span>
+                <TermHelp tip={GLOSSARY.directSaleDeed}>Allow Direct Sale Deed</TermHelp>
               </label>
               <button type="submit" disabled={busy} className="col-span-2 h-9 bg-[#1E3A5F] text-white font-medium rounded-md cursor-pointer">
                 Add Project
@@ -230,22 +242,33 @@ export function AdminView({
                   <option key={p.id} value={p.id}>{p.name} ({p.code})</option>
                 ))}
               </select>
-              <input required placeholder="Unit No. (e.g. B-404)" value={unitNo} onChange={(e) => setUnitNo(e.target.value)} className="h-9 px-2.5 border border-slate-300 rounded-md" />
-              <input placeholder="Type (e.g. 3 BHK)" value={unitType} onChange={(e) => setUnitType(e.target.value)} className="h-9 px-2.5 border border-slate-300 rounded-md" />
-              <input placeholder="Area sq.ft" value={unitArea} onChange={(e) => setUnitArea(e.target.value)} className="h-9 px-2.5 border border-slate-300 rounded-md" />
+              <FieldTip tip={GLOSSARY.phUnitNo}>
+                <input required placeholder="Flat No. (e.g. B-404)" value={unitNo} onChange={(e) => setUnitNo(e.target.value)} className="w-full h-9 px-2.5 border border-slate-300 rounded-md" />
+              </FieldTip>
+              <FieldTip tip={GLOSSARY.phUnitType}>
+                <input placeholder="Type (e.g. 3 BHK)" value={unitType} onChange={(e) => setUnitType(e.target.value)} className="w-full h-9 px-2.5 border border-slate-300 rounded-md" />
+              </FieldTip>
+              <FieldTip tip={GLOSSARY.phUnitArea}>
+                <input placeholder="Size sq.ft" value={unitArea} onChange={(e) => setUnitArea(e.target.value)} className="w-full h-9 px-2.5 border border-slate-300 rounded-md" />
+              </FieldTip>
               <button type="submit" disabled={busy} className="h-9 bg-[#1E3A5F] text-white font-medium rounded-md cursor-pointer">
-                Add Unit
+                Add Flat
               </button>
             </form>
             <div className="border-t border-slate-200 pt-3 space-y-2">
-              <label className="block text-[11px] font-medium text-slate-600">Bulk CSV Import (unitNumber, unitType, areaSqft)</label>
-              <textarea
-                rows={3}
-                value={bulkCsv}
-                onChange={(e) => setBulkCsv(e.target.value)}
-                placeholder={'C-101, 2 BHK, 1180\nC-102, 3 BHK, 1520'}
-                className="w-full px-2.5 py-2 border border-slate-300 rounded-md font-mono text-[11px]"
-              />
+              <label className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600">
+                Add Many Flats at Once (CSV)
+                <InfoHint tip={GLOSSARY.csvImport} />
+              </label>
+              <FieldTip tip={GLOSSARY.phBulkCsv}>
+                <textarea
+                  rows={3}
+                  value={bulkCsv}
+                  onChange={(e) => setBulkCsv(e.target.value)}
+                  placeholder={'C-101, 2 BHK, 1180\nC-102, 3 BHK, 1520'}
+                  className="w-full px-2.5 py-2 border border-slate-300 rounded-md font-mono text-[11px]"
+                />
+              </FieldTip>
               <button
                 type="button"
                 disabled={busy || !bulkCsv.trim()}
@@ -279,7 +302,9 @@ export function AdminView({
               }}
               className="flex flex-wrap gap-2"
             >
-              <input required placeholder="Canonical Name" value={bbName} onChange={(e) => setBbName(e.target.value)} className="flex-1 h-9 px-2.5 border border-slate-300 rounded-md" />
+              <FieldTip tip={GLOSSARY.phBookedByName} className="flex-1 min-w-[160px]">
+                <input required placeholder="Person or partner name" value={bbName} onChange={(e) => setBbName(e.target.value)} className="w-full h-9 px-2.5 border border-slate-300 rounded-md" />
+              </FieldTip>
               <select value={bbClass} onChange={(e) => setBbClass(e.target.value as BookedByClassification)} className="h-9 px-2.5 border border-slate-300 rounded-md bg-white">
                 {BOOKED_BY_CLASSIFICATIONS.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
@@ -313,14 +338,18 @@ export function AdminView({
                 }}
                 className="flex gap-2"
               >
-                <input required placeholder="New Booking Source" value={srcName} onChange={(e) => setSrcName(e.target.value)} className="flex-1 h-9 px-2.5 border border-slate-300 rounded-md" />
+                <FieldTip tip={GLOSSARY.phBookingSource} className="flex-1">
+                  <input required placeholder="New Booking Source" value={srcName} onChange={(e) => setSrcName(e.target.value)} className="w-full h-9 px-2.5 border border-slate-300 rounded-md" />
+                </FieldTip>
                 <button type="submit" disabled={busy} className="h-9 px-3.5 bg-[#1E3A5F] text-white font-medium rounded-md cursor-pointer">Add</button>
               </form>
               <div className="text-slate-600">{(masters?.bookingSources ?? []).map((s: any) => s.name).join(' · ')}</div>
             </div>
 
             <div className="space-y-2 border-t border-slate-200 pt-3">
-              <h2 className="text-sm font-semibold text-slate-900">Payment Plans</h2>
+              <h2 className="text-sm font-semibold text-slate-900">
+                <TermHelp tip={GLOSSARY.paymentPlan} underline={false}>Payment Plans</TermHelp>
+              </h2>
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
@@ -333,7 +362,9 @@ export function AdminView({
                 }}
                 className="flex gap-2"
               >
-                <input required placeholder="New Payment Plan" value={planName} onChange={(e) => setPlanName(e.target.value)} className="flex-1 h-9 px-2.5 border border-slate-300 rounded-md" />
+                <FieldTip tip={GLOSSARY.phPaymentPlan} className="flex-1">
+                  <input required placeholder="New Payment Plan" value={planName} onChange={(e) => setPlanName(e.target.value)} className="w-full h-9 px-2.5 border border-slate-300 rounded-md" />
+                </FieldTip>
                 <button type="submit" disabled={busy} className="h-9 px-3.5 bg-[#1E3A5F] text-white font-medium rounded-md cursor-pointer">Add</button>
               </form>
               <div className="text-slate-600">{(masters?.paymentPlans ?? []).map((p: any) => p.name).join(' · ')}</div>
@@ -349,9 +380,9 @@ export function AdminView({
             <div className="flex items-center gap-2 pb-2 border-b border-slate-200">
               <UserPlus className="w-4 h-4 text-[#1E3A5F]" />
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">Add New User</h2>
+                <h2 className="text-sm font-semibold text-slate-900">Add New Team Member</h2>
                 <p className="text-[11px] text-slate-500">
-                  Assign workflow roles before or after sign-up. Optionally set an initial password for immediate email/password sign-in.
+                  Assign job roles and upload the employee’s e-signature. Optionally set a starting password so they can sign in right away.
                 </p>
               </div>
             </div>
@@ -360,6 +391,10 @@ export function AdminView({
                 e.preventDefault();
                 if (newUserRoles.length === 0) {
                   setBanner({ tone: 'error', message: 'Select at least one role for the new user.' });
+                  return;
+                }
+                if (!newUserEsign) {
+                  setBanner({ tone: 'error', message: 'Please upload or draw the employee’s e-signature before adding them.' });
                   return;
                 }
                 const res = await callJson(
@@ -371,9 +406,10 @@ export function AdminView({
                       email: newUserEmail.trim(),
                       roleCodes: newUserRoles,
                       password: newUserPassword.trim() || undefined,
+                      esignDataUrl: newUserEsign,
                     }),
                   },
-                  `Added user "${newUserName.trim()}" (${newUserEmail.trim()}).`
+                  `Added user "${newUserName.trim()}" (${newUserEmail.trim()}) with e-signature.`
                 );
                 if (res) {
                   if (res.note) {
@@ -383,6 +419,7 @@ export function AdminView({
                   setNewUserEmail('');
                   setNewUserPassword('');
                   setNewUserRoles(['CRM']);
+                  setNewUserEsign(null);
                 }
               }}
               className="space-y-3"
@@ -390,41 +427,50 @@ export function AdminView({
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">Full Name *</label>
-                  <input
-                    required
-                    minLength={2}
-                    placeholder="e.g., Priya Sharma"
-                    value={newUserName}
-                    onChange={(e) => setNewUserName(e.target.value)}
-                    className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white"
-                  />
+                  <FieldTip tip={GLOSSARY.phNewUserName}>
+                    <input
+                      required
+                      minLength={2}
+                      placeholder="e.g., Priya Sharma"
+                      value={newUserName}
+                      onChange={(e) => setNewUserName(e.target.value)}
+                      className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white"
+                    />
+                  </FieldTip>
                 </div>
                 <div>
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">Email Address *</label>
-                  <input
-                    required
-                    type="email"
-                    placeholder="name@company.com"
-                    value={newUserEmail}
-                    onChange={(e) => setNewUserEmail(e.target.value)}
-                    className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white"
-                  />
+                  <FieldTip tip={GLOSSARY.phNewUserEmail}>
+                    <input
+                      required
+                      type="email"
+                      placeholder="name@company.com"
+                      value={newUserEmail}
+                      onChange={(e) => setNewUserEmail(e.target.value)}
+                      className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white"
+                    />
+                  </FieldTip>
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Initial Password (Optional, min 6 chars)</label>
-                  <input
-                    type="password"
-                    minLength={6}
-                    placeholder="Leave blank if signing up later"
-                    value={newUserPassword}
-                    onChange={(e) => setNewUserPassword(e.target.value)}
-                    className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white"
-                  />
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Starting Password (Optional)</label>
+                  <FieldTip tip={GLOSSARY.phNewUserPassword}>
+                    <input
+                      type="password"
+                      minLength={6}
+                      placeholder="Leave blank if signing up later"
+                      value={newUserPassword}
+                      onChange={(e) => setNewUserPassword(e.target.value)}
+                      className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white"
+                    />
+                  </FieldTip>
                 </div>
               </div>
 
               <div>
-                <div className="text-[11px] font-medium text-slate-600 mb-1.5">Assigned Roles *</div>
+                <div className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 mb-1.5">
+                  Assigned Roles *
+                  <InfoHint tip={GLOSSARY.roleTitle} />
+                </div>
                 <div className="flex flex-wrap gap-1.5">
                   {ROLE_CODES.map((rc) => {
                     const checked = newUserRoles.includes(rc);
@@ -450,6 +496,16 @@ export function AdminView({
                 </div>
               </div>
 
+              <div className="pt-1">
+                <ESignUploader
+                  value={newUserEsign}
+                  onChange={setNewUserEsign}
+                  label="Employee E-Signature"
+                  required
+                  idPrefix="admin-new-user-esign"
+                />
+              </div>
+
               <div className="flex justify-end">
                 <button
                   type="submit"
@@ -457,7 +513,7 @@ export function AdminView({
                   className="h-9 px-4 bg-[#1E3A5F] hover:bg-[#162D4A] text-white font-medium rounded-md inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <UserPlus className="w-3.5 h-3.5" />
-                  <span>Add User</span>
+                  <span>Add Team Member</span>
                 </button>
               </div>
             </form>
@@ -469,8 +525,11 @@ export function AdminView({
               <table className="w-full text-xs text-left border-collapse min-w-[960px]">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
-                    <th className="py-2.5 px-4">User</th>
+                    <th className="py-2.5 px-4">Team Member</th>
                     <th className="py-2.5 px-3">Assigned Roles (click to toggle)</th>
+                    <th className="py-2.5 px-3">
+                      <span className="inline-flex items-center gap-1">E-Sign <InfoHint tip={GLOSSARY.esign} /></span>
+                    </th>
                     <th className="py-2.5 px-3">Status</th>
                     <th className="py-2.5 px-4 text-right">Access</th>
                   </tr>
@@ -509,6 +568,35 @@ export function AdminView({
                               );
                             })}
                           </div>
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingEsignUser(u);
+                              setEditingEsignDraft(u.esignDataUrl ?? null);
+                            }}
+                            className="inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer hover:underline"
+                          >
+                            {u.hasEsign && u.esignDataUrl ? (
+                              <span className="inline-flex items-center gap-1.5">
+                                <img
+                                  src={u.esignDataUrl}
+                                  alt={`${u.name} e-sign`}
+                                  className="h-6 max-w-[72px] object-contain border border-slate-200 rounded bg-white px-0.5"
+                                />
+                                <span className="text-emerald-700">Edit</span>
+                              </span>
+                            ) : u.hasEsign ? (
+                              <span className="inline-flex items-center gap-1 text-emerald-700">
+                                <PenTool className="w-3 h-3" /> Saved
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-amber-700">
+                                <PenTool className="w-3 h-3" /> Upload
+                              </span>
+                            )}
+                          </button>
                         </td>
                         <td className="py-3 px-3 whitespace-nowrap">
                           <StatusText status={u.isActive ? 'Active' : 'Inactive'} />
@@ -577,14 +665,18 @@ export function AdminView({
               }}
               className="space-y-2.5"
             >
-              <select required value={delOrig} onChange={(e) => setDelOrig(e.target.value)} className="w-full h-9 px-2.5 border border-slate-300 rounded-md bg-white">
-                <option value="">Select Original User...</option>
-                {(masters?.users ?? []).map((u: any) => <option key={u.id} value={u.id}>{u.name}</option>)}
-              </select>
-              <select required value={delAct} onChange={(e) => setDelAct(e.target.value)} className="w-full h-9 px-2.5 border border-slate-300 rounded-md bg-white">
-                <option value="">Select Acting User...</option>
-                {(masters?.users ?? []).map((u: any) => <option key={u.id} value={u.id}>{u.name}</option>)}
-              </select>
+              <FieldTip tip={GLOSSARY.phNewUserSelect}>
+                <select required value={delOrig} onChange={(e) => setDelOrig(e.target.value)} className="w-full h-9 px-2.5 border border-slate-300 rounded-md bg-white">
+                  <option value="">Select person stepping away...</option>
+                  {(masters?.users ?? []).map((u: any) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                </select>
+              </FieldTip>
+              <FieldTip tip={GLOSSARY.phActingUserSelect}>
+                <select required value={delAct} onChange={(e) => setDelAct(e.target.value)} className="w-full h-9 px-2.5 border border-slate-300 rounded-md bg-white">
+                  <option value="">Select teammate covering for them...</option>
+                  {(masters?.users ?? []).map((u: any) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                </select>
+              </FieldTip>
               <div className="grid grid-cols-2 gap-2">
                 <select
                   value={delNomRole}
@@ -606,12 +698,18 @@ export function AdminView({
                 </select>
               </div>
               <div className="grid grid-cols-2 gap-2">
-                <input type="datetime-local" value={delStart} onChange={(e) => setDelStart(e.target.value)} className="h-9 px-2 border border-slate-300 rounded-md" />
-                <input type="datetime-local" value={delEnd} onChange={(e) => setDelEnd(e.target.value)} className="h-9 px-2 border border-slate-300 rounded-md" />
+                <FieldTip tip={GLOSSARY.phStartDate}>
+                  <input type="datetime-local" value={delStart} onChange={(e) => setDelStart(e.target.value)} className="w-full h-9 px-2 border border-slate-300 rounded-md" />
+                </FieldTip>
+                <FieldTip tip={GLOSSARY.phEndDate}>
+                  <input type="datetime-local" value={delEnd} onChange={(e) => setDelEnd(e.target.value)} className="w-full h-9 px-2 border border-slate-300 rounded-md" />
+                </FieldTip>
               </div>
-              <input required minLength={3} placeholder="Reason for delegation" value={delReason} onChange={(e) => setDelReason(e.target.value)} className="w-full h-9 px-2.5 border border-slate-300 rounded-md" />
+              <FieldTip tip={GLOSSARY.phDelegationReason}>
+                <input required minLength={3} placeholder="Reason for temporary handover" value={delReason} onChange={(e) => setDelReason(e.target.value)} className="w-full h-9 px-2.5 border border-slate-300 rounded-md" />
+              </FieldTip>
               <button type="submit" disabled={busy} className="w-full h-9 bg-[#1E3A5F] text-white font-medium rounded-md cursor-pointer">
-                Activate Delegation
+                Start Handover
               </button>
             </form>
           </div>
@@ -772,6 +870,52 @@ export function AdminView({
             </div>
           </div>
         </div>
+      )}
+
+      {editingEsignUser && (
+        <Modal
+          title={`E-Signature for ${editingEsignUser.name}`}
+          subtitle="Upload or draw this employee's digital signature. Past signed stages keep their original snapshot."
+          helpTip={GLOSSARY.esign}
+          onClose={() => setEditingEsignUser(null)}
+        >
+          <div className="space-y-4">
+            <ESignUploader
+              value={editingEsignDraft}
+              onChange={setEditingEsignDraft}
+              label="Employee E-Signature"
+              required
+              idPrefix="admin-edit-user-esign"
+            />
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setEditingEsignUser(null)}
+                className="px-3.5 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy || !editingEsignDraft}
+                onClick={async () => {
+                  const res = await callJson(
+                    `/api/v1/admin/users/${editingEsignUser.id}/esign`,
+                    {
+                      method: 'PUT',
+                      body: JSON.stringify({ esignDataUrl: editingEsignDraft }),
+                    },
+                    `Updated e-signature for ${editingEsignUser.name}.`
+                  );
+                  if (res) setEditingEsignUser(null);
+                }}
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#1E3A5F] hover:bg-[#152C49] rounded-md cursor-pointer disabled:opacity-50"
+              >
+                {busy ? 'Saving...' : 'Save E-Signature'}
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
     </div>
   );

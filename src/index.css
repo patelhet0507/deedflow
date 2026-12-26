@@ -30,9 +30,11 @@
   .no-print {
     display: none !important;
   }
-  body {
+  html, body {
     background: #ffffff !important;
     color: #000000 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
   .print-container {
     box-shadow: none !important;
@@ -40,5 +42,9 @@
     padding: 0 !important;
     margin: 0 !important;
     max-width: 100% !important;
+  }
+  .print-avoid-break {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
   }
 }
