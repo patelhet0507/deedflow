@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import {
   Bell,
@@ -117,7 +117,11 @@ export default function App() {
     }
   }, []);
 
+  const activeTxReqRef = useRef(0);
+  const workspaceDirtyRef = useRef(false);
+
   const loadTransaction = useCallback(async (txId: string) => {
+    const reqId = ++activeTxReqRef.current;
     setSelectedTxId(txId);
     setActiveView('TRANSACTION');
     setSearchResults(null);
@@ -127,11 +131,11 @@ export default function App() {
       const res = await authFetch(`/api/v1/transactions/${txId}`);
       const json = await res.json();
       if (!res.ok) throw new Error(json?.error?.message ?? 'Failed to load transaction.');
-      setTxDetail(json);
+      if (activeTxReqRef.current === reqId) setTxDetail(json);
     } catch (err: any) {
-      setGlobalError(err.message);
+      if (activeTxReqRef.current === reqId) setGlobalError(err.message);
     } finally {
-      setTxLoading(false);
+      if (activeTxReqRef.current === reqId) setTxLoading(false);
     }
   }, []);
 
@@ -612,11 +616,18 @@ export default function App() {
                 masters={masters}
                 onBack={() => {
                   setActiveView('DASHBOARD');
-                  loadWorkspace();
+                  if (workspaceDirtyRef.current) {
+                    workspaceDirtyRef.current = false;
+                    loadWorkspace();
+                  }
                 }}
                 onRefresh={async () => {
-                  if (selectedTxId) await loadTransaction(selectedTxId);
-                  await loadWorkspace();
+                  workspaceDirtyRef.current = true;
+                  await Promise.all([
+                    selectedTxId ? loadTransaction(selectedTxId) : Promise.resolve(),
+                    loadWorkspace(),
+                  ]);
+                  workspaceDirtyRef.current = false;
                 }}
                 onOpenTransaction={loadTransaction}
               />

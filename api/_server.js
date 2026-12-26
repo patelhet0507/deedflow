@@ -10,7 +10,7 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import multer from "multer";
-import { and as and3, desc as desc2, eq as eq5, inArray as inArray2, sql as sql2 } from "drizzle-orm";
+import { and as and2, desc as desc2, eq as eq5, inArray as inArray2, sql as sql2 } from "drizzle-orm";
 import { z } from "zod";
 
 // src/db/index.ts
@@ -562,7 +562,7 @@ function resolveSslOption(connectionString) {
 var createPool = () => {
   if (!global._postgresPool) {
     const databaseUrl = (process.env["DATABASE_URL"] || process.env["POSTGRES_URL"] || process.env["POSTGRES_PRISMA_URL"] || process.env["DATABASE_URL_UNPOOLED"] || process.env["POSTGRES_URL_NON_POOLING"])?.trim();
-    const maxConnections = process.env["VERCEL"] ? 3 : 10;
+    const maxConnections = 10;
     const host = process.env["SQL_HOST"] || process.env["PGHOST"];
     const user = process.env["SQL_USER"] || process.env["PGUSER"] || process.env["POSTGRES_USER"];
     const password = process.env["SQL_PASSWORD"] || process.env["PGPASSWORD"] || process.env["POSTGRES_PASSWORD"];
@@ -1928,7 +1928,29 @@ function buildVersionedFilename(params) {
 }
 
 // src/db/service.ts
+var SETTINGS_CACHE_TTL_MS = 3e4;
+var OVERRIDES_CACHE_TTL_MS = 3e4;
+var DELEGATIONS_CACHE_TTL_MS = 15e3;
+var cachedSettings = null;
+var cachedOverrides = null;
+var cachedDelegations = /* @__PURE__ */ new Map();
+function invalidateSettingsCache() {
+  cachedSettings = null;
+}
+function invalidateWorkflowOverridesCache() {
+  cachedOverrides = null;
+}
+function invalidateDelegationsCache(userId) {
+  if (userId) {
+    cachedDelegations.delete(userId);
+  } else {
+    cachedDelegations.clear();
+  }
+}
 async function getSystemSettings() {
+  if (cachedSettings && cachedSettings.expiresAt > Date.now()) {
+    return cachedSettings.value;
+  }
   const rows = await db.select().from(systemSettings);
   const map = /* @__PURE__ */ new Map();
   for (const r of rows) {
@@ -1941,7 +1963,7 @@ async function getSystemSettings() {
   const workflowBuilderRoles = Array.from(
     new Set(rawBuilderRoles.filter((r) => typeof r === "string" && validRoleSet.has(r)))
   );
-  return {
+  const value = {
     sroEntryRole: sro,
     timezone: String(config["timezone"] ?? "Asia/Kolkata"),
     dailyReportTime: String(config["dailyReportTime"] ?? "10:00"),
@@ -1950,8 +1972,13 @@ async function getSystemSettings() {
     simulateEmailFailure: Boolean(config["simulateEmailFailure"] ?? false),
     workflowBuilderRoles
   };
+  cachedSettings = { value, expiresAt: Date.now() + SETTINGS_CACHE_TTL_MS };
+  return value;
 }
 async function getActiveWorkflowOverrides() {
+  if (cachedOverrides && cachedOverrides.expiresAt > Date.now()) {
+    return cachedOverrides.value;
+  }
   const rows = await db.select().from(workflowTemplates).where(and(eq(workflowTemplates.isActiveFlow, true), eq(workflowTemplates.isArchived, false)));
   const overrides = {};
   for (const row of rows) {
@@ -1962,10 +1989,11 @@ async function getActiveWorkflowOverrides() {
       overrides[wt] = stages;
     }
   }
+  cachedOverrides = { value: overrides, expiresAt: Date.now() + OVERRIDES_CACHE_TTL_MS };
   return overrides;
 }
-async function getResolvedWorkflowDefinitions() {
-  const overrides = await getActiveWorkflowOverrides();
+async function getResolvedWorkflowDefinitions(preloadedOverrides) {
+  const overrides = preloadedOverrides ?? await getActiveWorkflowOverrides();
   const resolved = {};
   for (const wt of WORKFLOW_TYPES) {
     resolved[wt] = resolveWorkflowSpec(wt, overrides) ?? WORKFLOW_DEFINITIONS[wt];
@@ -1973,8 +2001,12 @@ async function getResolvedWorkflowDefinitions() {
   return resolved;
 }
 async function getActiveDelegationsForUser(userId) {
+  const hit = cachedDelegations.get(userId);
+  if (hit && hit.expiresAt > Date.now()) {
+    return hit.value;
+  }
   const rows = await db.select().from(delegations).where(and(eq(delegations.actingUserId, userId), eq(delegations.isActive, true)));
-  return rows.filter((d) => !d.revokedAt).map((d) => ({
+  const value = rows.filter((d) => !d.revokedAt).map((d) => ({
     id: d.id,
     originalUserId: d.originalUserId,
     actingUserId: d.actingUserId,
@@ -1985,6 +2017,8 @@ async function getActiveDelegationsForUser(userId) {
     isActive: d.isActive,
     revokedAt: d.revokedAt
   }));
+  cachedDelegations.set(userId, { value, expiresAt: Date.now() + DELEGATIONS_CACHE_TTL_MS });
+  return value;
 }
 async function appendAuditLog(entry) {
   await db.insert(auditLogs).values({
@@ -2125,34 +2159,35 @@ async function recomputeTransactionAndUnitStatus(transactionId) {
 // src/db/seed.ts
 import { eq as eq2 } from "drizzle-orm";
 async function runSeedIfEmpty() {
-  for (const code of ROLE_CODES) {
-    await db.insert(roles).values({ code, title: ROLE_TITLES[code], isSystem: true, isActive: true }).onConflictDoNothing({ target: roles.code });
-  }
-  await db.insert(systemSettings).values({
-    key: "workflow_config",
-    valueJson: {
-      sroEntryRole: "LEGAL_EXECUTIVE",
-      timezone: "Asia/Kolkata",
-      dailyReportTime: "10:00",
-      driveRootFolderId: "drive-root-deedflow-org",
-      simulateDriveFailure: false,
-      simulateEmailFailure: false
-    }
-  }).onConflictDoNothing({ target: systemSettings.key });
-  const [saRole] = await db.select().from(roles).where(eq2(roles.code, "SUPER_ADMIN")).limit(1);
-  if (saRole) {
-    const [existingSa] = await db.select().from(users).where(eq2(users.email, SEEDED_SUPER_ADMIN_EMAIL)).limit(1);
+  const [, , [saRole], [existingSa], existingTx] = await Promise.all([
+    db.insert(roles).values(ROLE_CODES.map((code) => ({ code, title: ROLE_TITLES[code], isSystem: true, isActive: true }))).onConflictDoNothing({ target: roles.code }),
+    db.insert(systemSettings).values({
+      key: "workflow_config",
+      valueJson: {
+        sroEntryRole: "LEGAL_EXECUTIVE",
+        timezone: "Asia/Kolkata",
+        dailyReportTime: "10:00",
+        driveRootFolderId: "drive-root-deedflow-org",
+        simulateDriveFailure: false,
+        simulateEmailFailure: false
+      }
+    }).onConflictDoNothing({ target: systemSettings.key }),
+    db.select({ id: roles.id }).from(roles).where(eq2(roles.code, "SUPER_ADMIN")).limit(1),
+    db.select({ id: users.id }).from(users).where(eq2(users.email, SEEDED_SUPER_ADMIN_EMAIL)).limit(1),
+    db.select({ id: transactions.id }).from(transactions).limit(1)
+  ]);
+  const resolvedSaRole = saRole ?? (await db.select({ id: roles.id }).from(roles).where(eq2(roles.code, "SUPER_ADMIN")).limit(1))[0];
+  if (resolvedSaRole) {
     const saUserId = existingSa?.id ?? (await db.insert(users).values({
       firebaseUid: `pending-super-admin-${SEEDED_SUPER_ADMIN_EMAIL}`,
       name: "Super Admin",
       email: SEEDED_SUPER_ADMIN_EMAIL,
       isActive: true
-    }).onConflictDoNothing().returning())[0]?.id;
+    }).onConflictDoNothing().returning({ id: users.id }))[0]?.id;
     if (saUserId) {
-      await db.insert(userRoles).values({ userId: saUserId, roleId: saRole.id, isPrimary: true, isActive: true }).onConflictDoNothing();
+      await db.insert(userRoles).values({ userId: saUserId, roleId: resolvedSaRole.id, isPrimary: true, isActive: true }).onConflictDoNothing();
     }
   }
-  const existingTx = await db.select({ id: transactions.id }).from(transactions).limit(1);
   if (existingTx.length > 0) {
     return;
   }
@@ -2885,61 +2920,158 @@ var adminAuth = {
 };
 
 // src/middleware/auth.ts
-import { eq as eq3, and as and2 } from "drizzle-orm";
-async function ensureRolesExist() {
-  for (const code of ROLE_CODES) {
-    await db.insert(roles).values({ code, title: ROLE_TITLES[code], isSystem: true, isActive: true }).onConflictDoNothing({ target: roles.code });
+import { eq as eq3 } from "drizzle-orm";
+var AUTH_CACHE_TTL_MS = 2e4;
+var AUTH_CACHE_MAX_SIZE = 500;
+var authSyncCache = /* @__PURE__ */ new Map();
+var rolesEnsuredPromise = null;
+function invalidateAuthCache(firebaseUid) {
+  if (firebaseUid) {
+    authSyncCache.delete(firebaseUid);
+  } else {
+    authSyncCache.clear();
   }
 }
+async function ensureRolesExistOnce() {
+  if (!rolesEnsuredPromise) {
+    rolesEnsuredPromise = db.insert(roles).values(ROLE_CODES.map((code) => ({ code, title: ROLE_TITLES[code], isSystem: true, isActive: true }))).onConflictDoNothing({ target: roles.code }).then(() => void 0).catch((err) => {
+      rolesEnsuredPromise = null;
+      throw err;
+    });
+  }
+  return rolesEnsuredPromise;
+}
+var VALID_ROLE_SET = new Set(ROLE_CODES);
+function setAuthCache(firebaseUid, value) {
+  if (authSyncCache.size >= AUTH_CACHE_MAX_SIZE) {
+    const oldestKey = authSyncCache.keys().next().value;
+    if (oldestKey) authSyncCache.delete(oldestKey);
+  }
+  authSyncCache.set(firebaseUid, { ...value, expiresAt: Date.now() + AUTH_CACHE_TTL_MS });
+}
 async function syncUserAndRoles(params) {
-  await ensureRolesExist();
   const cleanEmail = params.email.trim().toLowerCase();
-  const fallbackName = cleanEmail.split("@")[0] ?? "User";
   const providedName = (params.name ?? "").trim();
-  const displayName = providedName || fallbackName;
   const isSeededSuperAdmin = cleanEmail === SEEDED_SUPER_ADMIN_EMAIL;
-  let [userRow] = await db.select().from(users).where(eq3(users.firebaseUid, params.firebaseUid)).limit(1);
+  const cached = authSyncCache.get(params.firebaseUid);
+  if (cached && cached.expiresAt > Date.now() && (!providedName || cached.name === providedName)) {
+    return {
+      userId: cached.userId,
+      name: cached.name,
+      email: cached.email,
+      isActive: cached.isActive,
+      assignedRoles: cached.assignedRoles
+    };
+  }
+  const joinedRows = await db.select({
+    userId: users.id,
+    name: users.name,
+    email: users.email,
+    isActive: users.isActive,
+    roleCode: roles.code,
+    userRoleActive: userRoles.isActive
+  }).from(users).leftJoin(userRoles, eq3(userRoles.userId, users.id)).leftJoin(roles, eq3(userRoles.roleId, roles.id)).where(eq3(users.firebaseUid, params.firebaseUid));
+  const fallbackName = cleanEmail.split("@")[0] ?? "User";
+  if (joinedRows.length > 0) {
+    const first = joinedRows[0];
+    let currentName = first.name;
+    const assignedRoles2 = Array.from(
+      new Set(
+        joinedRows.filter((r) => r.userRoleActive && r.roleCode && VALID_ROLE_SET.has(r.roleCode)).map((r) => r.roleCode)
+      )
+    );
+    const needsNameUpdate = Boolean(providedName && (!currentName || currentName === fallbackName));
+    const needsRoleSeed = assignedRoles2.length === 0 || isSeededSuperAdmin && !assignedRoles2.includes("SUPER_ADMIN");
+    if (!needsNameUpdate && !needsRoleSeed) {
+      const result2 = {
+        userId: first.userId,
+        name: currentName,
+        email: first.email,
+        isActive: first.isActive,
+        assignedRoles: assignedRoles2
+      };
+      setAuthCache(params.firebaseUid, result2);
+      return result2;
+    }
+  }
+  await ensureRolesExistOnce();
+  const displayName = providedName || fallbackName;
+  let [userRow] = await db.select({
+    id: users.id,
+    firebaseUid: users.firebaseUid,
+    name: users.name,
+    email: users.email,
+    isActive: users.isActive
+  }).from(users).where(eq3(users.firebaseUid, params.firebaseUid)).limit(1);
   if (!userRow) {
-    const [byEmail] = await db.select().from(users).where(eq3(users.email, cleanEmail)).limit(1);
+    const [byEmail] = await db.select({
+      id: users.id,
+      name: users.name,
+      email: users.email,
+      isActive: users.isActive
+    }).from(users).where(eq3(users.email, cleanEmail)).limit(1);
     if (byEmail) {
       [userRow] = await db.update(users).set({
         firebaseUid: params.firebaseUid,
         name: byEmail.name && byEmail.name !== fallbackName ? byEmail.name : displayName
-      }).where(eq3(users.id, byEmail.id)).returning();
+      }).where(eq3(users.id, byEmail.id)).returning({
+        id: users.id,
+        firebaseUid: users.firebaseUid,
+        name: users.name,
+        email: users.email,
+        isActive: users.isActive
+      });
     } else {
       [userRow] = await db.insert(users).values({ firebaseUid: params.firebaseUid, email: cleanEmail, name: displayName, isActive: true }).onConflictDoUpdate({
         target: users.firebaseUid,
         set: { email: cleanEmail }
-      }).returning();
+      }).returning({
+        id: users.id,
+        firebaseUid: users.firebaseUid,
+        name: users.name,
+        email: users.email,
+        isActive: users.isActive
+      });
     }
   } else if (providedName && (!userRow.name || userRow.name === fallbackName)) {
-    [userRow] = await db.update(users).set({ name: providedName }).where(eq3(users.id, userRow.id)).returning();
+    [userRow] = await db.update(users).set({ name: providedName }).where(eq3(users.id, userRow.id)).returning({
+      id: users.id,
+      firebaseUid: users.firebaseUid,
+      name: users.name,
+      email: users.email,
+      isActive: users.isActive
+    });
   }
-  let roleRows = await db.select({ code: roles.code }).from(userRoles).innerJoin(roles, eq3(userRoles.roleId, roles.id)).where(and2(eq3(userRoles.userId, userRow.id), eq3(userRoles.isActive, true)));
-  if (isSeededSuperAdmin && !roleRows.some((r) => r.code === "SUPER_ADMIN")) {
-    const [saRole] = await db.select().from(roles).where(eq3(roles.code, "SUPER_ADMIN")).limit(1);
+  let roleRows = await db.select({ code: roles.code, isActive: userRoles.isActive }).from(userRoles).innerJoin(roles, eq3(userRoles.roleId, roles.id)).where(eq3(userRoles.userId, userRow.id));
+  let activeRoleCodes = roleRows.filter((r) => r.isActive).map((r) => r.code);
+  if (isSeededSuperAdmin && !activeRoleCodes.includes("SUPER_ADMIN")) {
+    const [saRole] = await db.select({ id: roles.id }).from(roles).where(eq3(roles.code, "SUPER_ADMIN")).limit(1);
     if (saRole) {
       await db.insert(userRoles).values({ userId: userRow.id, roleId: saRole.id, isPrimary: true, isActive: true }).onConflictDoUpdate({
         target: [userRoles.userId, userRoles.roleId],
         set: { isActive: true, isPrimary: true }
       });
-      roleRows = [...roleRows, { code: "SUPER_ADMIN" }];
+      activeRoleCodes = [...activeRoleCodes, "SUPER_ADMIN"];
     }
-  } else if (roleRows.length === 0) {
-    const [crmRole] = await db.select().from(roles).where(eq3(roles.code, "CRM")).limit(1);
+  } else if (activeRoleCodes.length === 0) {
+    const [crmRole] = await db.select({ id: roles.id }).from(roles).where(eq3(roles.code, "CRM")).limit(1);
     if (crmRole) {
       await db.insert(userRoles).values({ userId: userRow.id, roleId: crmRole.id, isPrimary: true, isActive: true }).onConflictDoNothing();
-      roleRows = [{ code: "CRM" }];
+      activeRoleCodes = ["CRM"];
     }
   }
-  const assignedRoles = roleRows.map((r) => r.code).filter((code) => ROLE_CODES.includes(code));
-  return {
+  const assignedRoles = Array.from(new Set(activeRoleCodes)).filter(
+    (code) => VALID_ROLE_SET.has(code)
+  );
+  const result = {
     userId: userRow.id,
     name: userRow.name,
     email: userRow.email,
     isActive: userRow.isActive,
     assignedRoles
   };
+  setAuthCache(params.firebaseUid, result);
+  return result;
 }
 var requireAuth = async (req, res, next) => {
   const authHeader = req.headers.authorization;
@@ -2993,7 +3125,16 @@ function daysSince(d) {
   const date2 = typeof d === "string" ? new Date(d) : d;
   return Math.max(0, Math.floor((Date.now() - date2.getTime()) / (24 * 3600 * 1e3)));
 }
-async function loadTransactionEnrichedList() {
+var inflightEnrichedList = null;
+function loadTransactionEnrichedList() {
+  if (!inflightEnrichedList) {
+    inflightEnrichedList = fetchTransactionEnrichedList().finally(() => {
+      inflightEnrichedList = null;
+    });
+  }
+  return inflightEnrichedList;
+}
+async function fetchTransactionEnrichedList() {
   const [txRows, projRows, unitRows, srcRows, bbRows, planRows, custRows, userRows, wfRows, exRows, finRows, stageRows, customDefinitions] = await Promise.all([
     db.select().from(transactions).orderBy(desc(transactions.createdAt)),
     db.select().from(projects),
@@ -3002,7 +3143,7 @@ async function loadTransactionEnrichedList() {
     db.select().from(bookedByMaster),
     db.select().from(paymentPlans),
     db.select().from(transactionCustomers),
-    db.select().from(users),
+    db.select({ id: users.id, name: users.name }).from(users),
     db.select().from(workflows),
     db.select().from(financialExceptions),
     db.select().from(transactionFinancials),
@@ -3092,8 +3233,10 @@ async function loadTransactionEnrichedList() {
   });
 }
 async function generateReport(key) {
-  const enriched = await loadTransactionEnrichedList();
-  const userRows = await db.select().from(users);
+  const [enriched, userRows] = await Promise.all([
+    loadTransactionEnrichedList(),
+    db.select({ id: users.id, name: users.name }).from(users)
+  ]);
   const userMap = new Map(userRows.map((u) => [u.id, u]));
   const txMap = new Map(enriched.map((t) => [t.id, t]));
   switch (key) {
@@ -3610,7 +3753,7 @@ app.get("/api/v1/auth/me", requireAuth, async (req, res) => {
     const a = req.auth;
     const activeDelegations = await getActiveDelegationsForUser(a.userId);
     const settings = await getSystemSettings();
-    const unreadRes = await db.select({ count: sql2`count(*)::int` }).from(notifications).where(and3(eq5(notifications.recipientUserId, a.userId), eq5(notifications.isRead, false)));
+    const unreadRes = await db.select({ count: sql2`count(*)::int` }).from(notifications).where(and2(eq5(notifications.recipientUserId, a.userId), eq5(notifications.isRead, false)));
     const canManageWorkflows = canEditWorkflowFlows(a.effectiveRoles, a.isSuperAdmin, settings.workflowBuilderRoles);
     const [meRow] = await db.select({ esignDataUrl: users.esignDataUrl, esignUpdatedAt: users.esignUpdatedAt }).from(users).where(eq5(users.id, a.userId)).limit(1);
     res.json({
@@ -3683,34 +3826,49 @@ app.put("/api/v1/auth/me/esign", requireAuth, async (req, res) => {
 app.get("/api/v1/masters/bootstrap", requireAuth, async (req, res) => {
   try {
     await ensureSeededOnce();
+    const includeEsignPreview = Boolean(req.auth?.isSuperAdmin);
     const [projRows, unitRows, srcRows, bbRows, planRows, userRows, roleRows, urRows] = await Promise.all([
       db.select().from(projects).orderBy(projects.name),
       db.select().from(units).orderBy(units.unitNumber),
       db.select().from(bookingSources).orderBy(bookingSources.name),
       db.select().from(bookedByMaster).orderBy(bookedByMaster.canonicalName),
       db.select().from(paymentPlans).orderBy(paymentPlans.name),
-      db.select({
+      includeEsignPreview ? db.select({
         id: users.id,
         name: users.name,
         email: users.email,
         isActive: users.isActive,
         esignDataUrl: users.esignDataUrl,
         esignUpdatedAt: users.esignUpdatedAt
+      }).from(users).orderBy(users.name) : db.select({
+        id: users.id,
+        name: users.name,
+        email: users.email,
+        isActive: users.isActive,
+        hasEsign: sql2`(${users.esignDataUrl} IS NOT NULL AND ${users.esignDataUrl} <> '')`,
+        esignUpdatedAt: users.esignUpdatedAt
       }).from(users).orderBy(users.name),
       db.select().from(roles).orderBy(roles.code),
       db.select().from(userRoles).where(eq5(userRoles.isActive, true))
     ]);
     const roleById = new Map(roleRows.map((r) => [r.id, r.code]));
-    const includeEsignPreview = Boolean(req.auth?.isSuperAdmin);
+    const rolesByUser = /* @__PURE__ */ new Map();
+    for (const ur of urRows) {
+      const code = roleById.get(ur.roleId);
+      if (!code) continue;
+      const arr = rolesByUser.get(ur.userId) ?? [];
+      arr.push(code);
+      rolesByUser.set(ur.userId, arr);
+    }
     const usersWithRoles = userRows.map((u) => ({
       id: u.id,
       name: u.name,
       email: u.email,
       isActive: u.isActive,
-      hasEsign: Boolean(u.esignDataUrl),
+      hasEsign: includeEsignPreview ? Boolean(u.esignDataUrl) : Boolean(u.hasEsign),
       esignUpdatedAt: u.esignUpdatedAt,
       esignDataUrl: includeEsignPreview ? u.esignDataUrl : null,
-      roles: urRows.filter((ur) => ur.userId === u.id).map((ur) => roleById.get(ur.roleId)).filter(Boolean)
+      roles: rolesByUser.get(u.id) ?? []
     }));
     res.json({
       projects: projRows,
@@ -4096,6 +4254,7 @@ app.patch("/api/v1/admin/users/:id/status", requireAuth, async (req, res) => {
       remark: `${parsed.data.isActive ? "Activated" : "Deactivated"} user ${target.name} (${target.email})`,
       ipAddress: clientIp(req)
     });
+    invalidateAuthCache(target.firebaseUid);
     res.json({ user: updated });
   } catch (err) {
     console.error("PATCH /admin/users/:id/status failed:", err);
@@ -4134,6 +4293,7 @@ app.post("/api/v1/admin/users/:id/roles", requireAuth, async (req, res) => {
       newValueJson: { roleCodes: parsed.data.roleCodes },
       ipAddress: clientIp(req)
     });
+    invalidateAuthCache(targetUser.firebaseUid);
     res.json({ ok: true, roleCodes: parsed.data.roleCodes });
   } catch (err) {
     console.error("Role assignment failed:", err);
@@ -4170,6 +4330,7 @@ app.put("/api/v1/admin/settings", requireAuth, async (req, res) => {
       newValueJson: merged,
       ipAddress: clientIp(req)
     });
+    invalidateSettingsCache();
     res.json({ settings: merged });
   } catch (err) {
     console.error("PUT /settings failed:", err);
@@ -4317,6 +4478,7 @@ app.post("/api/v1/delegations", requireAuth, async (req, res) => {
     title: "Delegation Activated",
     message: `${parsed.data.nominalRoleCode} authority delegated to ${parsed.data.delegatedRoleCode} (${parsed.data.reason.trim()}).`
   });
+  invalidateDelegationsCache(parsed.data.actingUserId);
   res.status(201).json({ delegation: created });
 });
 app.post("/api/v1/delegations/:id/revoke", requireAuth, async (req, res) => {
@@ -4331,6 +4493,7 @@ app.post("/api/v1/delegations/:id/revoke", requireAuth, async (req, res) => {
     actualRoleCode: "SUPER_ADMIN",
     ipAddress: clientIp(req)
   });
+  invalidateDelegationsCache(updated.actingUserId);
   res.json({ delegation: updated });
 });
 app.delete("/api/v1/transactions/:id", requireAuth, (_req, res) => {
@@ -4520,7 +4683,7 @@ app.patch("/api/v1/transactions/:id/allocation", requireAuth, async (req, res) =
   if (tx.financialLocked) {
     return apiError(res, 403, "FINANCIAL_LOCKED", "Financial amounts are locked after Unit Allocation Management Approval. Only Super Admin can perform an audited override.");
   }
-  const [allocWf] = await db.select().from(workflows).where(and3(eq5(workflows.transactionId, tx.id), eq5(workflows.workflowType, "ALLOCATION"))).limit(1);
+  const [allocWf] = await db.select().from(workflows).where(and2(eq5(workflows.transactionId, tx.id), eq5(workflows.workflowType, "ALLOCATION"))).limit(1);
   if (allocWf && allocWf.currentStageCode !== "ALLOC_DRAFT") {
     return apiError(res, 409, "NOT_IN_DRAFT", "Allocation can only be edited while in Draft stage (or after Send Back).");
   }
@@ -4563,17 +4726,17 @@ app.patch("/api/v1/transactions/:id/allocation", requireAuth, async (req, res) =
 });
 app.get("/api/v1/transactions/:id", requireAuth, async (req, res) => {
   try {
-    const all = await loadTransactionEnrichedList();
-    const tx = all.find((t) => t.id === req.params.id);
-    if (!tx) return apiError(res, 404, "NOT_FOUND", "Transaction not found.");
+    const txId = req.params.id;
+    const [txRow] = await db.select().from(transactions).where(eq5(transactions.id, txId)).limit(1);
+    if (!txRow) return apiError(res, 404, "NOT_FOUND", "Transaction not found.");
     const [
       wfRows,
       actionRows,
       approvalRows,
-      stageDataRows,
       docRows,
       docVerRows,
       custRows,
+      finRows,
       finVerRows,
       finExRows,
       finChangeRows,
@@ -4584,13 +4747,18 @@ app.get("/api/v1/transactions/:id", requireAuth, async (req, res) => {
       overrideRows,
       changeRows,
       userRows,
-      projRows
+      projRows,
+      unitRows,
+      srcRows,
+      bbRows,
+      planRows,
+      settings,
+      customDefinitions
     ] = await Promise.all([
-      db.select().from(workflows).where(eq5(workflows.transactionId, tx.id)).orderBy(workflows.startedAt),
-      db.select().from(workflowActions).where(eq5(workflowActions.transactionId, tx.id)).orderBy(workflowActions.createdAt),
-      db.select().from(workflowApprovals).where(eq5(workflowApprovals.transactionId, tx.id)).orderBy(workflowApprovals.decidedAt),
-      db.select().from(workflowStageData),
-      db.select().from(documents).where(eq5(documents.transactionId, tx.id)).orderBy(documents.createdAt),
+      db.select().from(workflows).where(eq5(workflows.transactionId, txId)).orderBy(workflows.startedAt),
+      db.select().from(workflowActions).where(eq5(workflowActions.transactionId, txId)).orderBy(workflowActions.createdAt),
+      db.select().from(workflowApprovals).where(eq5(workflowApprovals.transactionId, txId)).orderBy(workflowApprovals.decidedAt),
+      db.select().from(documents).where(eq5(documents.transactionId, txId)).orderBy(documents.createdAt),
       db.select({
         id: documentVersions.id,
         documentId: documentVersions.documentId,
@@ -4608,52 +4776,116 @@ app.get("/api/v1/transactions/:id", requireAuth, async (req, res) => {
         replaceReason: documentVersions.replaceReason,
         uploadedByUserId: documentVersions.uploadedByUserId,
         uploadedAt: documentVersions.uploadedAt
-      }).from(documentVersions).where(eq5(documentVersions.transactionId, tx.id)).orderBy(desc2(documentVersions.versionNo)),
-      db.select().from(transactionCustomers).where(eq5(transactionCustomers.transactionId, tx.id)).orderBy(transactionCustomers.versionNo),
-      db.select().from(financialVerifications).where(eq5(financialVerifications.transactionId, tx.id)),
-      db.select().from(financialExceptions).where(eq5(financialExceptions.transactionId, tx.id)).orderBy(desc2(financialExceptions.createdAt)),
-      db.select().from(financialChangeLogs).where(eq5(financialChangeLogs.transactionId, tx.id)).orderBy(desc2(financialChangeLogs.changedAt)),
-      db.select().from(loanCheques).where(eq5(loanCheques.transactionId, tx.id)).orderBy(desc2(loanCheques.recordedAt)),
-      db.select().from(physicalCustodyLogs).where(eq5(physicalCustodyLogs.transactionId, tx.id)).orderBy(desc2(physicalCustodyLogs.movedAt)),
-      db.select().from(comments).where(eq5(comments.transactionId, tx.id)).orderBy(comments.createdAt),
-      db.select().from(auditLogs).where(eq5(auditLogs.transactionId, tx.id)).orderBy(desc2(auditLogs.createdAt)),
-      db.select().from(exceptionOverrides).where(eq5(exceptionOverrides.transactionId, tx.id)).orderBy(desc2(exceptionOverrides.grantedAt)),
-      db.select().from(changeRequests).where(eq5(changeRequests.transactionId, tx.id)).orderBy(desc2(changeRequests.createdAt)),
-      db.select({ id: users.id, name: users.name, email: users.email }).from(users),
-      db.select().from(projects).where(eq5(projects.id, tx.projectId)).limit(1)
-    ]);
-    const uMap = new Map(userRows.map((u) => [u.id, u.name]));
-    const wfIds = new Set(wfRows.map((w) => w.id));
-    const filteredStageData = stageDataRows.filter((s) => wfIds.has(s.workflowId));
-    const [settings, customDefinitions] = await Promise.all([
+      }).from(documentVersions).where(eq5(documentVersions.transactionId, txId)).orderBy(desc2(documentVersions.versionNo)),
+      db.select().from(transactionCustomers).where(eq5(transactionCustomers.transactionId, txId)).orderBy(transactionCustomers.versionNo),
+      db.select().from(transactionFinancials).where(eq5(transactionFinancials.transactionId, txId)).limit(1),
+      db.select().from(financialVerifications).where(eq5(financialVerifications.transactionId, txId)),
+      db.select().from(financialExceptions).where(eq5(financialExceptions.transactionId, txId)).orderBy(desc2(financialExceptions.createdAt)),
+      db.select().from(financialChangeLogs).where(eq5(financialChangeLogs.transactionId, txId)).orderBy(desc2(financialChangeLogs.changedAt)),
+      db.select().from(loanCheques).where(eq5(loanCheques.transactionId, txId)).orderBy(desc2(loanCheques.recordedAt)),
+      db.select().from(physicalCustodyLogs).where(eq5(physicalCustodyLogs.transactionId, txId)).orderBy(desc2(physicalCustodyLogs.movedAt)),
+      db.select().from(comments).where(eq5(comments.transactionId, txId)).orderBy(comments.createdAt),
+      db.select().from(auditLogs).where(eq5(auditLogs.transactionId, txId)).orderBy(desc2(auditLogs.createdAt)),
+      db.select().from(exceptionOverrides).where(eq5(exceptionOverrides.transactionId, txId)).orderBy(desc2(exceptionOverrides.grantedAt)),
+      db.select().from(changeRequests).where(eq5(changeRequests.transactionId, txId)).orderBy(desc2(changeRequests.createdAt)),
+      db.select({ id: users.id, name: users.name }).from(users),
+      db.select().from(projects).where(eq5(projects.id, txRow.projectId)).limit(1),
+      db.select().from(units).where(eq5(units.id, txRow.unitId)).limit(1),
+      db.select().from(bookingSources).where(eq5(bookingSources.id, txRow.bookingSourceId)).limit(1),
+      db.select().from(bookedByMaster).where(eq5(bookedByMaster.id, txRow.bookedById)).limit(1),
+      db.select().from(paymentPlans).where(eq5(paymentPlans.id, txRow.paymentPlanId)).limit(1),
       getSystemSettings(),
       getActiveWorkflowOverrides()
     ]);
-    const resolvedDefinitions = await getResolvedWorkflowDefinitions();
+    const wfIds = wfRows.map((w) => w.id);
+    const filteredStageData = wfIds.length ? await db.select().from(workflowStageData).where(inArray2(workflowStageData.workflowId, wfIds)) : [];
+    const calcDaysSince = (d) => {
+      if (!d) return 0;
+      const date2 = typeof d === "string" ? new Date(d) : d;
+      return Math.max(0, Math.floor((Date.now() - date2.getTime()) / (24 * 3600 * 1e3)));
+    };
+    const uMap = new Map(userRows.map((u) => [u.id, u.name]));
+    const resolvedDefinitions = await getResolvedWorkflowDefinitions(customDefinitions);
+    const stageDataByWf = /* @__PURE__ */ new Map();
+    for (const sd of filteredStageData) {
+      const inner = stageDataByWf.get(sd.workflowId) ?? {};
+      inner[sd.stageCode] = sd.dataJson;
+      stageDataByWf.set(sd.workflowId, inner);
+    }
+    const activeWf = wfRows.find((w) => w.status === "ACTIVE" || w.status === "REOPENED");
+    const atsWf = wfRows.find((w) => w.workflowType === "ATS");
+    const sdWf = wfRows.find((w) => w.workflowType === "SALE_DEED");
+    const openEx = finExRows.filter((e) => e.status === "OPEN");
+    const sroData = sdWf && stageDataByWf.get(sdWf.id)?.["SD_SRO_REGISTRATION"] || atsWf && stageDataByWf.get(atsWf.id)?.["ATS_SRO_REGISTRATION"] || {};
+    const handoverData = sdWf && stageDataByWf.get(sdWf.id)?.["SD_CUSTOMER_HANDOVER"] || atsWf && stageDataByWf.get(atsWf.id)?.["ATS_CUSTOMER_HANDOVER"] || {};
+    const activeStageDef = activeWf ? getStageDef(activeWf.workflowType, activeWf.currentStageCode, customDefinitions) : void 0;
+    const currentCustomer = custRows.find((c) => c.isCurrent) ?? custRows[custRows.length - 1];
+    const proj = projRows[0];
+    const unit = unitRows[0];
+    const tx = {
+      ...txRow,
+      projectName: proj?.name ?? "\u2014",
+      projectCode: proj?.code ?? "\u2014",
+      unitNumber: unit?.unitNumber ?? "\u2014",
+      unitType: unit?.unitType ?? "\u2014",
+      unitStatus: unit?.currentStatus ?? "AVAILABLE",
+      unitStatusLabel: UNIT_STATUS_LABELS[unit?.currentStatus ?? "AVAILABLE"] ?? unit?.currentStatus ?? "\u2014",
+      customerName: currentCustomer?.customerName ?? "\u2014",
+      bookingSourceName: srcRows[0]?.name ?? "\u2014",
+      bookedByName: bbRows[0]?.canonicalName ?? "\u2014",
+      bookedByClass: bbRows[0]?.classification ?? "\u2014",
+      paymentPlanName: planRows[0]?.name ?? "\u2014",
+      assignedCrmName: txRow.assignedCrmUserId ? uMap.get(txRow.assignedCrmUserId) ?? "Unassigned" : "Unassigned",
+      activeWorkflow: activeWf ? {
+        ...activeWf,
+        stageName: activeStageDef?.name ?? activeWf.currentStageCode,
+        nominalRoleTitle: ROLE_TITLES[activeWf.currentNominalRole] ?? activeWf.currentNominalRole,
+        daysPending: calcDaysSince(activeWf.stageEnteredAt),
+        nextActionLabel: activeStageDef?.actionLabel ?? "View",
+        lastActorName: activeWf.lastActorUserId ? uMap.get(activeWf.lastActorUserId) ?? "\u2014" : "\u2014"
+      } : null,
+      atsWorkflowStatus: atsWf?.status ?? "NOT_STARTED",
+      sdWorkflowStatus: sdWf?.status ?? "NOT_STARTED",
+      openExceptionsCount: openEx.length,
+      openExceptionsTotal: openEx.reduce((acc, e) => acc + Number(e.pendingAmount), 0),
+      openExceptions: openEx,
+      financials: finRows[0] ?? null,
+      sroName: String(sroData.sroName ?? ""),
+      registrationNumber: String(sroData.registrationNumber ?? ""),
+      registrationDate: String(sroData.registrationDate ?? ""),
+      executionDate: String(sroData.executionDate ?? ""),
+      handoverDate: String(handoverData.handoverDate ?? ""),
+      physicalHolderLabel: PHYSICAL_HOLDER_LABELS[txRow.currentPhysicalHolderType] ?? txRow.currentPhysicalHolderType,
+      physicalHolderUserName: txRow.currentPhysicalHolderUserId ? uMap.get(txRow.currentPhysicalHolderUserId) ?? "" : "",
+      daysWithPhysicalHolder: calcDaysSince(txRow.currentPhysicalSince),
+      projectAllowsDirectSaleDeed: proj?.directSaleDeedApplicable ?? false
+    };
     const enrichedWfs = wfRows.map((w) => {
       const def = getStageDef(w.workflowType, w.currentStageCode, customDefinitions);
-      const sdMap = {};
-      for (const sd of filteredStageData.filter((x) => x.workflowId === w.id)) {
-        sdMap[sd.stageCode] = sd.dataJson;
-      }
       return {
         ...w,
         stageDef: def ? {
           ...def,
           effectiveNominalRole: getEffectiveNominalRole(def, settings)
         } : null,
-        stageData: sdMap
+        stageData: stageDataByWf.get(w.id) ?? {}
       };
     });
+    const versionsByDoc = /* @__PURE__ */ new Map();
+    for (const v of docVerRows) {
+      const arr = versionsByDoc.get(v.documentId) ?? [];
+      arr.push({ ...v, uploadedByName: uMap.get(v.uploadedByUserId) ?? "\u2014" });
+      versionsByDoc.set(v.documentId, arr);
+    }
     res.json({
-      transaction: { ...tx, projectAllowsDirectSaleDeed: projRows[0]?.directSaleDeedApplicable ?? false },
+      transaction: tx,
       workflowDefinitions: resolvedDefinitions,
       workflows: enrichedWfs,
       actions: actionRows.map((a) => ({ ...a, actualUserName: uMap.get(a.actualUserId) ?? "\u2014" })),
       approvals: approvalRows.map((a) => ({ ...a, actualUserName: uMap.get(a.actualUserId) ?? "\u2014" })),
       documents: docRows.map((d) => ({
         ...d,
-        versions: docVerRows.filter((v) => v.documentId === d.id).map((v) => ({ ...v, uploadedByName: uMap.get(v.uploadedByUserId) ?? "\u2014" }))
+        versions: versionsByDoc.get(d.id) ?? []
       })),
       customers: custRows.map((c) => ({ ...c, createdByName: uMap.get(c.createdBy) ?? "\u2014" })),
       financialVerifications: finVerRows.map((v) => ({ ...v, verifiedByName: uMap.get(v.verifiedByUserId) ?? "\u2014" })),
@@ -4892,7 +5124,7 @@ app.post("/api/v1/workflows/:workflowId/transition", requireAuth, async (req, re
         }
       }
       if (rawWf.workflow_type === "ATS" && evalResult.nextWorkflowStatus === "COMPLETED") {
-        const existingSd = await trx.select({ id: workflows.id }).from(workflows).where(and3(eq5(workflows.transactionId, tx.id), eq5(workflows.workflowType, "SALE_DEED"))).limit(1);
+        const existingSd = await trx.select({ id: workflows.id }).from(workflows).where(and2(eq5(workflows.transactionId, tx.id), eq5(workflows.workflowType, "SALE_DEED"))).limit(1);
         if (existingSd.length === 0) {
           const sdFirst = resolveWorkflowSpec("SALE_DEED", customDefinitions).stages[0];
           await trx.insert(workflows).values({
@@ -4912,16 +5144,16 @@ app.post("/api/v1/workflows/:workflowId/transition", requireAuth, async (req, re
       if (rawWf.workflow_type === "CANCELLATION" && evalResult.nextWorkflowStatus === "COMPLETED") {
         await trx.update(changeRequests).set({ status: "APPROVED", completedAt: /* @__PURE__ */ new Date() }).where(eq5(changeRequests.workflowId, wfId));
         await trx.update(transactions).set({ isCancelled: true, updatedAt: /* @__PURE__ */ new Date() }).where(eq5(transactions.id, tx.id));
-        await trx.update(workflows).set({ status: "CANCELLED" }).where(and3(eq5(workflows.transactionId, tx.id), inArray2(workflows.status, ["ACTIVE", "REOPENED"])));
+        await trx.update(workflows).set({ status: "CANCELLED" }).where(and2(eq5(workflows.transactionId, tx.id), inArray2(workflows.status, ["ACTIVE", "REOPENED"])));
       }
       if (rawWf.workflow_type === "UNIT_CHANGE" && evalResult.nextWorkflowStatus === "COMPLETED") {
         const [cr] = await trx.select().from(changeRequests).where(eq5(changeRequests.workflowId, wfId)).limit(1);
         await trx.update(changeRequests).set({ status: "APPROVED", completedAt: /* @__PURE__ */ new Date() }).where(eq5(changeRequests.workflowId, wfId));
         await trx.update(transactions).set({ isSuperseded: true, updatedAt: /* @__PURE__ */ new Date() }).where(eq5(transactions.id, tx.id));
-        await trx.update(workflows).set({ status: "SUPERSEDED" }).where(and3(eq5(workflows.transactionId, tx.id), inArray2(workflows.status, ["ACTIVE", "REOPENED"])));
+        await trx.update(workflows).set({ status: "SUPERSEDED" }).where(and2(eq5(workflows.transactionId, tx.id), inArray2(workflows.status, ["ACTIVE", "REOPENED"])));
         const proposedUnitId = cr?.proposedDataJson?.newUnitId;
         if (proposedUnitId) {
-          const [oldCust] = await trx.select().from(transactionCustomers).where(and3(eq5(transactionCustomers.transactionId, tx.id), eq5(transactionCustomers.isCurrent, true))).limit(1);
+          const [oldCust] = await trx.select().from(transactionCustomers).where(and2(eq5(transactionCustomers.transactionId, tx.id), eq5(transactionCustomers.isCurrent, true))).limit(1);
           const cntRes = await trx.select({ count: sql2`count(*)::int` }).from(transactions);
           const newTxCode = `TXN-${(/* @__PURE__ */ new Date()).getUTCFullYear()}-${String(Number(cntRes[0]?.count ?? 0) + 1).padStart(4, "0")}`;
           const [newTx] = await trx.insert(transactions).values({
@@ -4986,7 +5218,7 @@ app.post("/api/v1/workflows/:workflowId/transition", requireAuth, async (req, re
         const newCustomerName = String(cr?.proposedDataJson?.newCustomerName ?? "").trim();
         if (newCustomerName) {
           const prevRows = await trx.select().from(transactionCustomers).where(eq5(transactionCustomers.transactionId, tx.id));
-          await trx.update(transactionCustomers).set({ isCurrent: false, effectiveTo: /* @__PURE__ */ new Date() }).where(and3(eq5(transactionCustomers.transactionId, tx.id), eq5(transactionCustomers.isCurrent, true)));
+          await trx.update(transactionCustomers).set({ isCurrent: false, effectiveTo: /* @__PURE__ */ new Date() }).where(and2(eq5(transactionCustomers.transactionId, tx.id), eq5(transactionCustomers.isCurrent, true)));
           await trx.insert(transactionCustomers).values({
             transactionId: tx.id,
             customerName: newCustomerName,
@@ -5023,7 +5255,7 @@ app.post("/api/v1/workflows/:workflowId/transition", requireAuth, async (req, re
       message: `${outcome.actionCode} \u2192 ${outcome.nextStageName}.${outcome.remarkText ? ` Remark: ${outcome.remarkText}` : ""}`
     });
     if (outcome.postScanAlertNeeded) {
-      const openEx = await db.select().from(financialExceptions).where(and3(eq5(financialExceptions.transactionId, outcome.txId), eq5(financialExceptions.status, "OPEN")));
+      const openEx = await db.select().from(financialExceptions).where(and2(eq5(financialExceptions.transactionId, outcome.txId), eq5(financialExceptions.status, "OPEN")));
       if (openEx.length > 0) {
         const listStr = openEx.map((e) => `${FINANCIAL_COMPONENT_LABELS[e.componentCode] ?? e.componentCode} (\u20B9${e.pendingAmount})`).join(", ");
         await queueNotification({
@@ -5281,11 +5513,11 @@ app.post("/api/v1/transactions/:id/financial-exceptions/:exId/resolve", requireA
   if (!requireRoles(req, res, ["CFO", "MANAGEMENT"], "Only CFO can confirm pending receipt closure.")) return;
   const remark = String(req.body?.remark ?? "").trim();
   try {
-    const [ex] = await db.select().from(financialExceptions).where(and3(eq5(financialExceptions.id, req.params.exId), eq5(financialExceptions.transactionId, req.params.id))).limit(1);
+    const [ex] = await db.select().from(financialExceptions).where(and2(eq5(financialExceptions.id, req.params.exId), eq5(financialExceptions.transactionId, req.params.id))).limit(1);
     if (!ex) return apiError(res, 404, "NOT_FOUND", "Financial exception not found.");
     if (ex.status === "RESOLVED") return apiError(res, 409, "ALREADY_RESOLVED", "Exception already resolved.");
     await db.update(financialExceptions).set({ status: "RESOLVED", resolvedBy: req.auth.userId, resolvedAt: /* @__PURE__ */ new Date(), resolutionRemark: remark }).where(eq5(financialExceptions.id, ex.id));
-    await db.update(financialVerifications).set({ receiptStatus: "RECEIVED", verifiedByUserId: req.auth.userId, verifiedAt: /* @__PURE__ */ new Date(), remark: remark || "Receipt confirmed later." }).where(and3(eq5(financialVerifications.transactionId, ex.transactionId), eq5(financialVerifications.componentCode, ex.componentCode)));
+    await db.update(financialVerifications).set({ receiptStatus: "RECEIVED", verifiedByUserId: req.auth.userId, verifiedAt: /* @__PURE__ */ new Date(), remark: remark || "Receipt confirmed later." }).where(and2(eq5(financialVerifications.transactionId, ex.transactionId), eq5(financialVerifications.componentCode, ex.componentCode)));
     await appendAuditLog({
       entityType: "FINANCIAL_EXCEPTION",
       entityId: ex.id,
@@ -5397,7 +5629,7 @@ app.post("/api/v1/transactions/:id/documents", requireAuth, upload.single("file"
     if (!tx) return apiError(res, 404, "NOT_FOUND", "Transaction not found.");
     const [proj] = await db.select().from(projects).where(eq5(projects.id, tx.projectId)).limit(1);
     const [unit] = await db.select().from(units).where(eq5(units.id, tx.unitId)).limit(1);
-    const existingDocs = await db.select().from(documents).where(and3(eq5(documents.transactionId, tx.id), eq5(documents.docType, docType))).limit(1);
+    const existingDocs = await db.select().from(documents).where(and2(eq5(documents.transactionId, tx.id), eq5(documents.docType, docType))).limit(1);
     let docRow = existingDocs[0];
     const replaceReason = String(req.body?.replaceReason ?? "").trim();
     if (docRow && !replaceReason) {
@@ -5600,7 +5832,7 @@ app.post("/api/v1/transactions/:id/change-requests", requireAuth, async (req, re
   try {
     const [tx] = await db.select().from(transactions).where(eq5(transactions.id, req.params.id)).limit(1);
     if (!tx) return apiError(res, 404, "NOT_FOUND", "Transaction not found.");
-    const [oldCust] = await db.select().from(transactionCustomers).where(and3(eq5(transactionCustomers.transactionId, tx.id), eq5(transactionCustomers.isCurrent, true))).limit(1);
+    const [oldCust] = await db.select().from(transactionCustomers).where(and2(eq5(transactionCustomers.transactionId, tx.id), eq5(transactionCustomers.isCurrent, true))).limit(1);
     const customDefinitions = await getActiveWorkflowOverrides();
     const def = resolveWorkflowSpec(parsed.data.requestType, customDefinitions);
     const firstStage = getStageDef(parsed.data.requestType, def.initialStage, customDefinitions);
@@ -5794,6 +6026,7 @@ app.put("/api/v1/workflow-flows/designated-roles", requireAuth, async (req, res)
       remark: `Updated designated workflow builder roles: ${cleaned.join(", ") || "(none)"}`,
       ipAddress: clientIp(req)
     });
+    invalidateSettingsCache();
     res.json({ designatedRoles: cleaned });
   } catch (err) {
     console.error("PUT /workflow-flows/designated-roles failed:", err);
@@ -5828,8 +6061,8 @@ app.put("/api/v1/workflow-flows/:workflowType", requireAuth, async (req, res) =>
   try {
     const actorRole = req.auth.isSuperAdmin ? "SUPER_ADMIN" : req.auth.effectiveRoles[0] ?? "ADMIN_EXECUTIVE";
     const saved = await db.transaction(async (trx) => {
-      await trx.update(workflowTemplates).set({ isActiveFlow: false, updatedAt: /* @__PURE__ */ new Date() }).where(and3(eq5(workflowTemplates.workflowType, wt), eq5(workflowTemplates.isActiveFlow, true)));
-      const [existingActive] = await trx.select().from(workflowTemplates).where(and3(eq5(workflowTemplates.workflowType, wt), eq5(workflowTemplates.isArchived, false), eq5(workflowTemplates.name, `${WORKFLOW_DEFINITIONS[wt].label} \u2014 Live Flow`))).limit(1);
+      await trx.update(workflowTemplates).set({ isActiveFlow: false, updatedAt: /* @__PURE__ */ new Date() }).where(and2(eq5(workflowTemplates.workflowType, wt), eq5(workflowTemplates.isActiveFlow, true)));
+      const [existingActive] = await trx.select().from(workflowTemplates).where(and2(eq5(workflowTemplates.workflowType, wt), eq5(workflowTemplates.isArchived, false), eq5(workflowTemplates.name, `${WORKFLOW_DEFINITIONS[wt].label} \u2014 Live Flow`))).limit(1);
       if (existingActive) {
         const [updated] = await trx.update(workflowTemplates).set({
           stagesJson: normalizedStages,
@@ -5865,6 +6098,7 @@ app.put("/api/v1/workflow-flows/:workflowType", requireAuth, async (req, res) =>
       remark: parsed.data.note?.trim() || `Published live ${wt} flow (${normalizedStages.length} stages)`,
       ipAddress: clientIp(req)
     });
+    invalidateWorkflowOverridesCache();
     res.json({ template: saved, activeFlow: resolveWorkflowSpec(wt, { [wt]: normalizedStages }) });
   } catch (err) {
     console.error("PUT /workflow-flows/:type failed:", err);
@@ -5876,7 +6110,7 @@ app.post("/api/v1/workflow-flows/:workflowType/reset", requireAuth, async (req, 
   const wt = req.params.workflowType;
   if (!WORKFLOW_TYPES.includes(wt)) return apiError(res, 400, "VALIDATION_FAILED", "Invalid workflow type.");
   try {
-    await db.update(workflowTemplates).set({ isActiveFlow: false, updatedBy: req.auth.userId, updatedAt: /* @__PURE__ */ new Date() }).where(and3(eq5(workflowTemplates.workflowType, wt), eq5(workflowTemplates.isActiveFlow, true)));
+    await db.update(workflowTemplates).set({ isActiveFlow: false, updatedBy: req.auth.userId, updatedAt: /* @__PURE__ */ new Date() }).where(and2(eq5(workflowTemplates.workflowType, wt), eq5(workflowTemplates.isActiveFlow, true)));
     await appendAuditLog({
       entityType: "WORKFLOW_TEMPLATE",
       entityId: wt,
@@ -5886,6 +6120,7 @@ app.post("/api/v1/workflow-flows/:workflowType/reset", requireAuth, async (req, 
       remark: `Reset ${wt} flow back to Spec v1.2 default`,
       ipAddress: clientIp(req)
     });
+    invalidateWorkflowOverridesCache();
     res.json({ ok: true, activeFlow: WORKFLOW_DEFINITIONS[wt] });
   } catch (err) {
     console.error("POST /workflow-flows/:type/reset failed:", err);
@@ -5921,7 +6156,7 @@ app.post("/api/v1/workflow-templates", requireAuth, async (req, res) => {
   try {
     const created = await db.transaction(async (trx) => {
       if (parsed.data.applyImmediately) {
-        await trx.update(workflowTemplates).set({ isActiveFlow: false, updatedAt: /* @__PURE__ */ new Date() }).where(and3(eq5(workflowTemplates.workflowType, parsed.data.workflowType), eq5(workflowTemplates.isActiveFlow, true)));
+        await trx.update(workflowTemplates).set({ isActiveFlow: false, updatedAt: /* @__PURE__ */ new Date() }).where(and2(eq5(workflowTemplates.workflowType, parsed.data.workflowType), eq5(workflowTemplates.isActiveFlow, true)));
       }
       const [row] = await trx.insert(workflowTemplates).values({
         name: parsed.data.name.trim(),
@@ -5952,6 +6187,7 @@ app.post("/api/v1/workflow-templates", requireAuth, async (req, res) => {
       remark: `Saved workflow template "${created.name}"${parsed.data.applyImmediately ? " and applied live" : ""}`,
       ipAddress: clientIp(req)
     });
+    if (parsed.data.applyImmediately) invalidateWorkflowOverridesCache();
     res.status(201).json({ template: created });
   } catch (err) {
     console.error("POST /workflow-templates failed:", err);
@@ -6004,6 +6240,7 @@ app.put("/api/v1/workflow-templates/:id", requireAuth, async (req, res) => {
       remark: `Updated template "${updated.name}" to v${updated.versionNo}`,
       ipAddress: clientIp(req)
     });
+    if (updated.isActiveFlow) invalidateWorkflowOverridesCache();
     res.json({ template: updated });
   } catch (err) {
     console.error("PUT /workflow-templates/:id failed:", err);
@@ -6022,7 +6259,7 @@ app.post("/api/v1/workflow-templates/:id/apply", requireAuth, async (req, res) =
       return apiError(res, 400, "VALIDATION_FAILED", validation.errors.join(" "), validation.errors);
     }
     const updated = await db.transaction(async (trx) => {
-      await trx.update(workflowTemplates).set({ isActiveFlow: false, updatedAt: /* @__PURE__ */ new Date() }).where(and3(eq5(workflowTemplates.workflowType, wt), eq5(workflowTemplates.isActiveFlow, true)));
+      await trx.update(workflowTemplates).set({ isActiveFlow: false, updatedAt: /* @__PURE__ */ new Date() }).where(and2(eq5(workflowTemplates.workflowType, wt), eq5(workflowTemplates.isActiveFlow, true)));
       const [row] = await trx.update(workflowTemplates).set({ isActiveFlow: true, updatedBy: req.auth.userId, updatedAt: /* @__PURE__ */ new Date() }).where(eq5(workflowTemplates.id, existing.id)).returning();
       return row;
     });
@@ -6036,6 +6273,7 @@ app.post("/api/v1/workflow-templates/:id/apply", requireAuth, async (req, res) =
       remark: `Applied template "${updated.name}" (v${updated.versionNo}) as active ${wt} flow`,
       ipAddress: clientIp(req)
     });
+    invalidateWorkflowOverridesCache();
     res.json({ template: updated });
   } catch (err) {
     console.error("POST /workflow-templates/:id/apply failed:", err);
@@ -6058,6 +6296,7 @@ app.post("/api/v1/workflow-templates/:id/archive", requireAuth, async (req, res)
       remark: `Archived workflow template "${archived.name}" (soft archive \u2014 no hard delete \xA794)`,
       ipAddress: clientIp(req)
     });
+    invalidateWorkflowOverridesCache();
     res.json({ template: archived });
   } catch (err) {
     console.error("POST /workflow-templates/:id/archive failed:", err);
@@ -6127,11 +6366,18 @@ app.get("/api/v1/dashboard/summary", requireAuth, async (_req, res) => {
         financialExceptions: pt.filter((t) => t.openExceptionsCount > 0).length
       };
     });
-    const openExRows = await db.select().from(financialExceptions).where(eq5(financialExceptions.status, "OPEN"));
+    const txMap = new Map(enriched.map((t) => [t.id, t]));
+    const openExRows = enriched.flatMap((t) => t.openExceptions);
+    const exByComponent = /* @__PURE__ */ new Map();
+    for (const e of openExRows) {
+      const arr = exByComponent.get(e.componentCode) ?? [];
+      arr.push(e);
+      exByComponent.set(e.componentCode, arr);
+    }
     const byComponent = FINANCIAL_COMPONENTS.map((code) => {
-      const matches = openExRows.filter((e) => e.componentCode === code);
+      const matches = exByComponent.get(code) ?? [];
       const unitList = matches.map((m) => {
-        const tx = enriched.find((t) => t.id === m.transactionId);
+        const tx = txMap.get(m.transactionId);
         return {
           transactionId: m.transactionId,
           txCode: tx?.txCode ?? "\u2014",
@@ -6209,7 +6455,7 @@ app.get("/api/v1/notifications", requireAuth, async (req, res) => {
   res.json({ notifications: rows });
 });
 app.post("/api/v1/notifications/:id/read", requireAuth, async (req, res) => {
-  await db.update(notifications).set({ isRead: true, readAt: /* @__PURE__ */ new Date() }).where(and3(eq5(notifications.id, req.params.id), eq5(notifications.recipientUserId, req.auth.userId)));
+  await db.update(notifications).set({ isRead: true, readAt: /* @__PURE__ */ new Date() }).where(and2(eq5(notifications.id, req.params.id), eq5(notifications.recipientUserId, req.auth.userId)));
   res.json({ ok: true });
 });
 app.post("/api/v1/notifications/read-all", requireAuth, async (req, res) => {

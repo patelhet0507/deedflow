@@ -37,38 +37,35 @@ import { normalizeBookedByName } from '../shared/workflowEngine.ts';
 import { recomputeTransactionAndUnitStatus } from './service.ts';
 
 export async function runSeedIfEmpty() {
-  // Always ensure system roles exist
-  for (const code of ROLE_CODES) {
-    await db
+  // Always ensure system roles and default settings exist in parallel (batched single insert)
+  const [, , [saRole], [existingSa], existingTx] = await Promise.all([
+    db
       .insert(roles)
-      .values({ code, title: ROLE_TITLES[code], isSystem: true, isActive: true })
-      .onConflictDoNothing({ target: roles.code });
-  }
-
-  // Always ensure default system settings exist
-  await db
-    .insert(systemSettings)
-    .values({
-      key: 'workflow_config',
-      valueJson: {
-        sroEntryRole: 'LEGAL_EXECUTIVE',
-        timezone: 'Asia/Kolkata',
-        dailyReportTime: '10:00',
-        driveRootFolderId: 'drive-root-deedflow-org',
-        simulateDriveFailure: false,
-        simulateEmailFailure: false,
-      },
-    })
-    .onConflictDoNothing({ target: systemSettings.key });
+      .values(ROLE_CODES.map((code) => ({ code, title: ROLE_TITLES[code], isSystem: true, isActive: true })))
+      .onConflictDoNothing({ target: roles.code }),
+    db
+      .insert(systemSettings)
+      .values({
+        key: 'workflow_config',
+        valueJson: {
+          sroEntryRole: 'LEGAL_EXECUTIVE',
+          timezone: 'Asia/Kolkata',
+          dailyReportTime: '10:00',
+          driveRootFolderId: 'drive-root-deedflow-org',
+          simulateDriveFailure: false,
+          simulateEmailFailure: false,
+        },
+      })
+      .onConflictDoNothing({ target: systemSettings.key }),
+    db.select({ id: roles.id }).from(roles).where(eq(roles.code, 'SUPER_ADMIN')).limit(1),
+    db.select({ id: users.id }).from(users).where(eq(users.email, SEEDED_SUPER_ADMIN_EMAIL)).limit(1),
+    db.select({ id: transactions.id }).from(transactions).limit(1),
+  ]);
 
   // Always ensure ONLY patelhet.0507@gmail.com is seeded as SUPER_ADMIN
-  const [saRole] = await db.select().from(roles).where(eq(roles.code, 'SUPER_ADMIN')).limit(1);
-  if (saRole) {
-    const [existingSa] = await db
-      .select()
-      .from(users)
-      .where(eq(users.email, SEEDED_SUPER_ADMIN_EMAIL))
-      .limit(1);
+  const resolvedSaRole =
+    saRole ?? (await db.select({ id: roles.id }).from(roles).where(eq(roles.code, 'SUPER_ADMIN')).limit(1))[0];
+  if (resolvedSaRole) {
     const saUserId =
       existingSa?.id ??
       (
@@ -81,18 +78,17 @@ export async function runSeedIfEmpty() {
             isActive: true,
           })
           .onConflictDoNothing()
-          .returning()
+          .returning({ id: users.id })
       )[0]?.id;
     if (saUserId) {
       await db
         .insert(userRoles)
-        .values({ userId: saUserId, roleId: saRole.id, isPrimary: true, isActive: true })
+        .values({ userId: saUserId, roleId: resolvedSaRole.id, isPrimary: true, isActive: true })
         .onConflictDoNothing();
     }
   }
 
   // Skip demo records if transactions already seeded
-  const existingTx = await db.select({ id: transactions.id }).from(transactions).limit(1);
   if (existingTx.length > 0) {
     return;
   }

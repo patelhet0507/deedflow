@@ -12,18 +12,26 @@ export function ReportsView() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const reportCacheRef = React.useRef<Partial<Record<ReportKey, { title: string; columns: string[]; rows: Record<string, unknown>[] }>>>({});
+
   useEffect(() => {
     let active = true;
+    const cached = reportCacheRef.current[selectedKey];
+    if (cached) {
+      setReport(cached);
+      setLoading(false);
+    }
     const load = async () => {
-      setLoading(true);
+      if (!cached) setLoading(true);
       setError(null);
       try {
         const res = await authFetch(`/api/v1/reports/${selectedKey}`);
         const json = await res.json();
         if (!res.ok) throw new Error(json?.error?.message ?? 'Failed to load report.');
+        reportCacheRef.current[selectedKey] = json;
         if (active) setReport(json);
       } catch (err: any) {
-        if (active) setError(err.message);
+        if (active && !cached) setError(err.message);
       } finally {
         if (active) setLoading(false);
       }

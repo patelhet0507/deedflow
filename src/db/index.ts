@@ -27,7 +27,7 @@ export const createPool = () => {
       process.env['DATABASE_URL_UNPOOLED'] ||
       process.env['POSTGRES_URL_NON_POOLING']
     )?.trim();
-    const maxConnections = process.env['VERCEL'] ? 3 : 10;
+    const maxConnections = 10;
     const host = process.env['SQL_HOST'] || process.env['PGHOST'];
     const user = process.env['SQL_USER'] || process.env['PGUSER'] || process.env['POSTGRES_USER'];
     const password = process.env['SQL_PASSWORD'] || process.env['PGPASSWORD'] || process.env['POSTGRES_PASSWORD'];

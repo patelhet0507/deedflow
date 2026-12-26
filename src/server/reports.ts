@@ -42,7 +42,18 @@ function daysSince(d: Date | string | null | undefined): number {
   return Math.max(0, Math.floor((Date.now() - date.getTime()) / (24 * 3600 * 1000)));
 }
 
-export async function loadTransactionEnrichedList() {
+let inflightEnrichedList: ReturnType<typeof fetchTransactionEnrichedList> | null = null;
+
+export function loadTransactionEnrichedList() {
+  if (!inflightEnrichedList) {
+    inflightEnrichedList = fetchTransactionEnrichedList().finally(() => {
+      inflightEnrichedList = null;
+    });
+  }
+  return inflightEnrichedList;
+}
+
+async function fetchTransactionEnrichedList() {
   const [txRows, projRows, unitRows, srcRows, bbRows, planRows, custRows, userRows, wfRows, exRows, finRows, stageRows, customDefinitions] =
     await Promise.all([
       db.select().from(transactions).orderBy(desc(transactions.createdAt)),
@@ -52,7 +63,7 @@ export async function loadTransactionEnrichedList() {
       db.select().from(bookedByMaster),
       db.select().from(paymentPlans),
       db.select().from(transactionCustomers),
-      db.select().from(users),
+      db.select({ id: users.id, name: users.name }).from(users),
       db.select().from(workflows),
       db.select().from(financialExceptions),
       db.select().from(transactionFinancials),
@@ -166,8 +177,10 @@ export async function generateReport(key: ReportKey): Promise<{
   columns: Array<{ key: string; label: string }>;
   rows: Array<Record<string, unknown>>;
 }> {
-  const enriched = await loadTransactionEnrichedList();
-  const userRows = await db.select().from(users);
+  const [enriched, userRows] = await Promise.all([
+    loadTransactionEnrichedList(),
+    db.select({ id: users.id, name: users.name }).from(users),
+  ]);
   const userMap = new Map(userRows.map((u) => [u.id, u]));
   const txMap = new Map(enriched.map((t) => [t.id, t]));
 

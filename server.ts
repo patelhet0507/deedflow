@@ -47,12 +47,15 @@ import {
   getActiveWorkflowOverrides,
   getResolvedWorkflowDefinitions,
   getSystemSettings,
+  invalidateDelegationsCache,
+  invalidateSettingsCache,
+  invalidateWorkflowOverridesCache,
   queueNotification,
   recomputeTransactionAndUnitStatus,
 } from './src/db/service.ts';
 import { runSeedIfEmpty } from './src/db/seed.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
-import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { invalidateAuthCache, requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { generateReport, loadTransactionEnrichedList, toCsv } from './src/server/reports.ts';
 import {
   DOC_TYPES,
@@ -65,6 +68,7 @@ import {
   ROLE_CODES,
   ROLE_TITLES,
   SEEDED_SUPER_ADMIN_EMAIL,
+  UNIT_STATUS_LABELS,
   WORKFLOW_TYPES,
   type DocType,
   type FinancialComponentCode,
@@ -72,6 +76,7 @@ import {
   type ReceiptStatus,
   type ReportKey,
   type RoleCode,
+  type UnitStatus,
   type WorkflowStatus,
   type WorkflowType,
 } from './src/shared/types.ts';
@@ -236,38 +241,58 @@ app.put('/api/v1/auth/me/esign', requireAuth, async (req: AuthRequest, res) => {
 app.get('/api/v1/masters/bootstrap', requireAuth, async (req: AuthRequest, res) => {
   try {
     await ensureSeededOnce();
+    const includeEsignPreview = Boolean(req.auth?.isSuperAdmin);
     const [projRows, unitRows, srcRows, bbRows, planRows, userRows, roleRows, urRows] = await Promise.all([
       db.select().from(projects).orderBy(projects.name),
       db.select().from(units).orderBy(units.unitNumber),
       db.select().from(bookingSources).orderBy(bookingSources.name),
       db.select().from(bookedByMaster).orderBy(bookedByMaster.canonicalName),
       db.select().from(paymentPlans).orderBy(paymentPlans.name),
-      db
-        .select({
-          id: users.id,
-          name: users.name,
-          email: users.email,
-          isActive: users.isActive,
-          esignDataUrl: users.esignDataUrl,
-          esignUpdatedAt: users.esignUpdatedAt,
-        })
-        .from(users)
-        .orderBy(users.name),
+      includeEsignPreview
+        ? db
+            .select({
+              id: users.id,
+              name: users.name,
+              email: users.email,
+              isActive: users.isActive,
+              esignDataUrl: users.esignDataUrl,
+              esignUpdatedAt: users.esignUpdatedAt,
+            })
+            .from(users)
+            .orderBy(users.name)
+        : db
+            .select({
+              id: users.id,
+              name: users.name,
+              email: users.email,
+              isActive: users.isActive,
+              hasEsign: sql<boolean>`(${users.esignDataUrl} IS NOT NULL AND ${users.esignDataUrl} <> '')`,
+              esignUpdatedAt: users.esignUpdatedAt,
+            })
+            .from(users)
+            .orderBy(users.name),
       db.select().from(roles).orderBy(roles.code),
       db.select().from(userRoles).where(eq(userRoles.isActive, true)),
     ]);
 
     const roleById = new Map(roleRows.map((r) => [r.id, r.code]));
-    const includeEsignPreview = Boolean(req.auth?.isSuperAdmin);
-    const usersWithRoles = userRows.map((u) => ({
+    const rolesByUser = new Map<string, string[]>();
+    for (const ur of urRows) {
+      const code = roleById.get(ur.roleId);
+      if (!code) continue;
+      const arr = rolesByUser.get(ur.userId) ?? [];
+      arr.push(code);
+      rolesByUser.set(ur.userId, arr);
+    }
+    const usersWithRoles = userRows.map((u: any) => ({
       id: u.id,
       name: u.name,
       email: u.email,
       isActive: u.isActive,
-      hasEsign: Boolean(u.esignDataUrl),
+      hasEsign: includeEsignPreview ? Boolean(u.esignDataUrl) : Boolean(u.hasEsign),
       esignUpdatedAt: u.esignUpdatedAt,
       esignDataUrl: includeEsignPreview ? u.esignDataUrl : null,
-      roles: urRows.filter((ur) => ur.userId === u.id).map((ur) => roleById.get(ur.roleId)).filter(Boolean),
+      roles: rolesByUser.get(u.id) ?? [],
     }));
 
     res.json({
@@ -725,6 +750,7 @@ app.patch('/api/v1/admin/users/:id/status', requireAuth, async (req: AuthRequest
       ipAddress: clientIp(req),
     });
 
+    invalidateAuthCache(target.firebaseUid);
     res.json({ user: updated });
   } catch (err) {
     console.error('PATCH /admin/users/:id/status failed:', err);
@@ -768,6 +794,7 @@ app.post('/api/v1/admin/users/:id/roles', requireAuth, async (req: AuthRequest, 
       actorUserId: req.auth!.userId, actualRoleCode: 'SUPER_ADMIN',
       newValueJson: { roleCodes: parsed.data.roleCodes }, ipAddress: clientIp(req),
     });
+    invalidateAuthCache(targetUser.firebaseUid);
     res.json({ ok: true, roleCodes: parsed.data.roleCodes });
   } catch (err) {
     console.error('Role assignment failed:', err);
@@ -805,6 +832,7 @@ app.put('/api/v1/admin/settings', requireAuth, async (req: AuthRequest, res) => 
       newValueJson: merged as unknown as Record<string, unknown>,
       ipAddress: clientIp(req),
     });
+    invalidateSettingsCache();
     res.json({ settings: merged });
   } catch (err) {
     console.error('PUT /settings failed:', err);
@@ -977,6 +1005,7 @@ app.post('/api/v1/delegations', requireAuth, async (req: AuthRequest, res) => {
     message: `${parsed.data.nominalRoleCode} authority delegated to ${parsed.data.delegatedRoleCode} (${parsed.data.reason.trim()}).`,
   });
 
+  invalidateDelegationsCache(parsed.data.actingUserId);
   res.status(201).json({ delegation: created });
 });
 
@@ -992,6 +1021,7 @@ app.post('/api/v1/delegations/:id/revoke', requireAuth, async (req: AuthRequest,
     entityType: 'DELEGATION', entityId: updated.id, action: 'REVOKE_DELEGATION',
     actorUserId: req.auth!.userId, actualRoleCode: 'SUPER_ADMIN', ipAddress: clientIp(req),
   });
+  invalidateDelegationsCache(updated.actingUserId);
   res.json({ delegation: updated });
 });
 
@@ -1248,23 +1278,23 @@ app.patch('/api/v1/transactions/:id/allocation', requireAuth, async (req: AuthRe
   }
 });
 
-// Full Transaction Detail (§§34–35, §81–85, §103–104)
+// Full Transaction Detail (§§34–35, §81–85, §103–104) — scoped to single transaction
 app.get('/api/v1/transactions/:id', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const all = await loadTransactionEnrichedList();
-    const tx = all.find((t) => t.id === req.params.id);
-    if (!tx) return apiError(res, 404, 'NOT_FOUND', 'Transaction not found.');
+    const txId = req.params.id;
+    const [txRow] = await db.select().from(transactions).where(eq(transactions.id, txId)).limit(1);
+    if (!txRow) return apiError(res, 404, 'NOT_FOUND', 'Transaction not found.');
 
     const [
-      wfRows, actionRows, approvalRows, stageDataRows, docRows, docVerRows,
-      custRows, finVerRows, finExRows, finChangeRows, loanRows, custodyRows,
-      commentRows, auditRows, overrideRows, changeRows, userRows, projRows,
+      wfRows, actionRows, approvalRows, docRows, docVerRows,
+      custRows, finRows, finVerRows, finExRows, finChangeRows, loanRows, custodyRows,
+      commentRows, auditRows, overrideRows, changeRows, userRows, projRows, unitRows,
+      srcRows, bbRows, planRows, settings, customDefinitions,
     ] = await Promise.all([
-      db.select().from(workflows).where(eq(workflows.transactionId, tx.id)).orderBy(workflows.startedAt),
-      db.select().from(workflowActions).where(eq(workflowActions.transactionId, tx.id)).orderBy(workflowActions.createdAt),
-      db.select().from(workflowApprovals).where(eq(workflowApprovals.transactionId, tx.id)).orderBy(workflowApprovals.decidedAt),
-      db.select().from(workflowStageData),
-      db.select().from(documents).where(eq(documents.transactionId, tx.id)).orderBy(documents.createdAt),
+      db.select().from(workflows).where(eq(workflows.transactionId, txId)).orderBy(workflows.startedAt),
+      db.select().from(workflowActions).where(eq(workflowActions.transactionId, txId)).orderBy(workflowActions.createdAt),
+      db.select().from(workflowApprovals).where(eq(workflowApprovals.transactionId, txId)).orderBy(workflowApprovals.decidedAt),
+      db.select().from(documents).where(eq(documents.transactionId, txId)).orderBy(documents.createdAt),
       db
         .select({
           id: documentVersions.id,
@@ -1285,37 +1315,113 @@ app.get('/api/v1/transactions/:id', requireAuth, async (req: AuthRequest, res) =
           uploadedAt: documentVersions.uploadedAt,
         })
         .from(documentVersions)
-        .where(eq(documentVersions.transactionId, tx.id))
+        .where(eq(documentVersions.transactionId, txId))
         .orderBy(desc(documentVersions.versionNo)),
-      db.select().from(transactionCustomers).where(eq(transactionCustomers.transactionId, tx.id)).orderBy(transactionCustomers.versionNo),
-      db.select().from(financialVerifications).where(eq(financialVerifications.transactionId, tx.id)),
-      db.select().from(financialExceptions).where(eq(financialExceptions.transactionId, tx.id)).orderBy(desc(financialExceptions.createdAt)),
-      db.select().from(financialChangeLogs).where(eq(financialChangeLogs.transactionId, tx.id)).orderBy(desc(financialChangeLogs.changedAt)),
-      db.select().from(loanCheques).where(eq(loanCheques.transactionId, tx.id)).orderBy(desc(loanCheques.recordedAt)),
-      db.select().from(physicalCustodyLogs).where(eq(physicalCustodyLogs.transactionId, tx.id)).orderBy(desc(physicalCustodyLogs.movedAt)),
-      db.select().from(comments).where(eq(comments.transactionId, tx.id)).orderBy(comments.createdAt),
-      db.select().from(auditLogs).where(eq(auditLogs.transactionId, tx.id)).orderBy(desc(auditLogs.createdAt)),
-      db.select().from(exceptionOverrides).where(eq(exceptionOverrides.transactionId, tx.id)).orderBy(desc(exceptionOverrides.grantedAt)),
-      db.select().from(changeRequests).where(eq(changeRequests.transactionId, tx.id)).orderBy(desc(changeRequests.createdAt)),
-      db.select({ id: users.id, name: users.name, email: users.email }).from(users),
-      db.select().from(projects).where(eq(projects.id, tx.projectId)).limit(1),
-    ]);
-
-    const uMap = new Map(userRows.map((u) => [u.id, u.name]));
-    const wfIds = new Set(wfRows.map((w) => w.id));
-    const filteredStageData = stageDataRows.filter((s) => wfIds.has(s.workflowId));
-
-    const [settings, customDefinitions] = await Promise.all([
+      db.select().from(transactionCustomers).where(eq(transactionCustomers.transactionId, txId)).orderBy(transactionCustomers.versionNo),
+      db.select().from(transactionFinancials).where(eq(transactionFinancials.transactionId, txId)).limit(1),
+      db.select().from(financialVerifications).where(eq(financialVerifications.transactionId, txId)),
+      db.select().from(financialExceptions).where(eq(financialExceptions.transactionId, txId)).orderBy(desc(financialExceptions.createdAt)),
+      db.select().from(financialChangeLogs).where(eq(financialChangeLogs.transactionId, txId)).orderBy(desc(financialChangeLogs.changedAt)),
+      db.select().from(loanCheques).where(eq(loanCheques.transactionId, txId)).orderBy(desc(loanCheques.recordedAt)),
+      db.select().from(physicalCustodyLogs).where(eq(physicalCustodyLogs.transactionId, txId)).orderBy(desc(physicalCustodyLogs.movedAt)),
+      db.select().from(comments).where(eq(comments.transactionId, txId)).orderBy(comments.createdAt),
+      db.select().from(auditLogs).where(eq(auditLogs.transactionId, txId)).orderBy(desc(auditLogs.createdAt)),
+      db.select().from(exceptionOverrides).where(eq(exceptionOverrides.transactionId, txId)).orderBy(desc(exceptionOverrides.grantedAt)),
+      db.select().from(changeRequests).where(eq(changeRequests.transactionId, txId)).orderBy(desc(changeRequests.createdAt)),
+      db.select({ id: users.id, name: users.name }).from(users),
+      db.select().from(projects).where(eq(projects.id, txRow.projectId)).limit(1),
+      db.select().from(units).where(eq(units.id, txRow.unitId)).limit(1),
+      db.select().from(bookingSources).where(eq(bookingSources.id, txRow.bookingSourceId)).limit(1),
+      db.select().from(bookedByMaster).where(eq(bookedByMaster.id, txRow.bookedById)).limit(1),
+      db.select().from(paymentPlans).where(eq(paymentPlans.id, txRow.paymentPlanId)).limit(1),
       getSystemSettings(),
       getActiveWorkflowOverrides(),
     ]);
-    const resolvedDefinitions = await getResolvedWorkflowDefinitions();
+
+    const wfIds = wfRows.map((w) => w.id);
+    const filteredStageData = wfIds.length
+      ? await db.select().from(workflowStageData).where(inArray(workflowStageData.workflowId, wfIds))
+      : [];
+
+    const calcDaysSince = (d: Date | string | null | undefined) => {
+      if (!d) return 0;
+      const date = typeof d === 'string' ? new Date(d) : d;
+      return Math.max(0, Math.floor((Date.now() - date.getTime()) / (24 * 3600 * 1000)));
+    };
+
+    const uMap = new Map(userRows.map((u) => [u.id, u.name]));
+    const resolvedDefinitions = await getResolvedWorkflowDefinitions(customDefinitions);
+
+    const stageDataByWf = new Map<string, Record<string, Record<string, unknown>>>();
+    for (const sd of filteredStageData) {
+      const inner = stageDataByWf.get(sd.workflowId) ?? {};
+      inner[sd.stageCode] = sd.dataJson;
+      stageDataByWf.set(sd.workflowId, inner);
+    }
+
+    const activeWf = wfRows.find((w) => w.status === 'ACTIVE' || w.status === 'REOPENED');
+    const atsWf = wfRows.find((w) => w.workflowType === 'ATS');
+    const sdWf = wfRows.find((w) => w.workflowType === 'SALE_DEED');
+    const openEx = finExRows.filter((e) => e.status === 'OPEN');
+    const sroData =
+      (sdWf && stageDataByWf.get(sdWf.id)?.['SD_SRO_REGISTRATION']) ||
+      (atsWf && stageDataByWf.get(atsWf.id)?.['ATS_SRO_REGISTRATION']) ||
+      {};
+    const handoverData =
+      (sdWf && stageDataByWf.get(sdWf.id)?.['SD_CUSTOMER_HANDOVER']) ||
+      (atsWf && stageDataByWf.get(atsWf.id)?.['ATS_CUSTOMER_HANDOVER']) ||
+      {};
+    const activeStageDef = activeWf
+      ? getStageDef(activeWf.workflowType as WorkflowType, activeWf.currentStageCode, customDefinitions)
+      : undefined;
+    const currentCustomer = custRows.find((c) => c.isCurrent) ?? custRows[custRows.length - 1];
+    const proj = projRows[0];
+    const unit = unitRows[0];
+
+    const tx = {
+      ...txRow,
+      projectName: proj?.name ?? '—',
+      projectCode: proj?.code ?? '—',
+      unitNumber: unit?.unitNumber ?? '—',
+      unitType: unit?.unitType ?? '—',
+      unitStatus: (unit?.currentStatus ?? 'AVAILABLE') as UnitStatus,
+      unitStatusLabel: UNIT_STATUS_LABELS[(unit?.currentStatus ?? 'AVAILABLE') as UnitStatus] ?? unit?.currentStatus ?? '—',
+      customerName: currentCustomer?.customerName ?? '—',
+      bookingSourceName: srcRows[0]?.name ?? '—',
+      bookedByName: bbRows[0]?.canonicalName ?? '—',
+      bookedByClass: bbRows[0]?.classification ?? '—',
+      paymentPlanName: planRows[0]?.name ?? '—',
+      assignedCrmName: txRow.assignedCrmUserId ? uMap.get(txRow.assignedCrmUserId) ?? 'Unassigned' : 'Unassigned',
+      activeWorkflow: activeWf
+        ? {
+            ...activeWf,
+            stageName: activeStageDef?.name ?? activeWf.currentStageCode,
+            nominalRoleTitle: ROLE_TITLES[activeWf.currentNominalRole as RoleCode] ?? activeWf.currentNominalRole,
+            daysPending: calcDaysSince(activeWf.stageEnteredAt),
+            nextActionLabel: activeStageDef?.actionLabel ?? 'View',
+            lastActorName: activeWf.lastActorUserId ? uMap.get(activeWf.lastActorUserId) ?? '—' : '—',
+          }
+        : null,
+      atsWorkflowStatus: atsWf?.status ?? 'NOT_STARTED',
+      sdWorkflowStatus: sdWf?.status ?? 'NOT_STARTED',
+      openExceptionsCount: openEx.length,
+      openExceptionsTotal: openEx.reduce((acc, e) => acc + Number(e.pendingAmount), 0),
+      openExceptions: openEx,
+      financials: finRows[0] ?? null,
+      sroName: String((sroData as any).sroName ?? ''),
+      registrationNumber: String((sroData as any).registrationNumber ?? ''),
+      registrationDate: String((sroData as any).registrationDate ?? ''),
+      executionDate: String((sroData as any).executionDate ?? ''),
+      handoverDate: String((handoverData as any).handoverDate ?? ''),
+      physicalHolderLabel:
+        PHYSICAL_HOLDER_LABELS[txRow.currentPhysicalHolderType as PhysicalHolderType] ?? txRow.currentPhysicalHolderType,
+      physicalHolderUserName: txRow.currentPhysicalHolderUserId ? uMap.get(txRow.currentPhysicalHolderUserId) ?? '' : '',
+      daysWithPhysicalHolder: calcDaysSince(txRow.currentPhysicalSince),
+      projectAllowsDirectSaleDeed: proj?.directSaleDeedApplicable ?? false,
+    };
+
     const enrichedWfs = wfRows.map((w) => {
       const def = getStageDef(w.workflowType as WorkflowType, w.currentStageCode, customDefinitions);
-      const sdMap: Record<string, Record<string, unknown>> = {};
-      for (const sd of filteredStageData.filter((x) => x.workflowId === w.id)) {
-        sdMap[sd.stageCode] = sd.dataJson;
-      }
       return {
         ...w,
         stageDef: def
@@ -1324,21 +1430,26 @@ app.get('/api/v1/transactions/:id', requireAuth, async (req: AuthRequest, res) =
               effectiveNominalRole: getEffectiveNominalRole(def, settings),
             }
           : null,
-        stageData: sdMap,
+        stageData: stageDataByWf.get(w.id) ?? {},
       };
     });
 
+    const versionsByDoc = new Map<string, Array<Record<string, unknown>>>();
+    for (const v of docVerRows) {
+      const arr = versionsByDoc.get(v.documentId) ?? [];
+      arr.push({ ...v, uploadedByName: uMap.get(v.uploadedByUserId) ?? '—' });
+      versionsByDoc.set(v.documentId, arr);
+    }
+
     res.json({
-      transaction: { ...tx, projectAllowsDirectSaleDeed: projRows[0]?.directSaleDeedApplicable ?? false },
+      transaction: tx,
       workflowDefinitions: resolvedDefinitions,
       workflows: enrichedWfs,
       actions: actionRows.map((a) => ({ ...a, actualUserName: uMap.get(a.actualUserId) ?? '—' })),
       approvals: approvalRows.map((a) => ({ ...a, actualUserName: uMap.get(a.actualUserId) ?? '—' })),
       documents: docRows.map((d) => ({
         ...d,
-        versions: docVerRows
-          .filter((v) => v.documentId === d.id)
-          .map((v) => ({ ...v, uploadedByName: uMap.get(v.uploadedByUserId) ?? '—' })),
+        versions: versionsByDoc.get(d.id) ?? [],
       })),
       customers: custRows.map((c) => ({ ...c, createdByName: uMap.get(c.createdBy) ?? '—' })),
       financialVerifications: finVerRows.map((v) => ({ ...v, verifiedByName: uMap.get(v.verifiedByUserId) ?? '—' })),
@@ -2661,6 +2772,7 @@ app.put('/api/v1/workflow-flows/designated-roles', requireAuth, async (req: Auth
       ipAddress: clientIp(req),
     });
 
+    invalidateSettingsCache();
     res.json({ designatedRoles: cleaned });
   } catch (err) {
     console.error('PUT /workflow-flows/designated-roles failed:', err);
@@ -2757,6 +2869,7 @@ app.put('/api/v1/workflow-flows/:workflowType', requireAuth, async (req: AuthReq
       ipAddress: clientIp(req),
     });
 
+    invalidateWorkflowOverridesCache();
     res.json({ template: saved, activeFlow: resolveWorkflowSpec(wt, { [wt]: normalizedStages }) });
   } catch (err) {
     console.error('PUT /workflow-flows/:type failed:', err);
@@ -2785,6 +2898,7 @@ app.post('/api/v1/workflow-flows/:workflowType/reset', requireAuth, async (req: 
       ipAddress: clientIp(req),
     });
 
+    invalidateWorkflowOverridesCache();
     res.json({ ok: true, activeFlow: WORKFLOW_DEFINITIONS[wt] });
   } catch (err) {
     console.error('POST /workflow-flows/:type/reset failed:', err);
@@ -2863,6 +2977,7 @@ app.post('/api/v1/workflow-templates', requireAuth, async (req: AuthRequest, res
       ipAddress: clientIp(req),
     });
 
+    if (parsed.data.applyImmediately) invalidateWorkflowOverridesCache();
     res.status(201).json({ template: created });
   } catch (err) {
     console.error('POST /workflow-templates failed:', err);
@@ -2926,6 +3041,7 @@ app.put('/api/v1/workflow-templates/:id', requireAuth, async (req: AuthRequest, 
       ipAddress: clientIp(req),
     });
 
+    if (updated.isActiveFlow) invalidateWorkflowOverridesCache();
     res.json({ template: updated });
   } catch (err) {
     console.error('PUT /workflow-templates/:id failed:', err);
@@ -2971,6 +3087,7 @@ app.post('/api/v1/workflow-templates/:id/apply', requireAuth, async (req: AuthRe
       ipAddress: clientIp(req),
     });
 
+    invalidateWorkflowOverridesCache();
     res.json({ template: updated });
   } catch (err) {
     console.error('POST /workflow-templates/:id/apply failed:', err);
@@ -3001,6 +3118,7 @@ app.post('/api/v1/workflow-templates/:id/archive', requireAuth, async (req: Auth
       ipAddress: clientIp(req),
     });
 
+    invalidateWorkflowOverridesCache();
     res.json({ template: archived });
   } catch (err) {
     console.error('POST /workflow-templates/:id/archive failed:', err);
@@ -3077,12 +3195,19 @@ app.get('/api/v1/dashboard/summary', requireAuth, async (_req, res) => {
       };
     });
 
-    // Financial Management Dashboard (§90)
-    const openExRows = await db.select().from(financialExceptions).where(eq(financialExceptions.status, 'OPEN'));
+    // Financial Management Dashboard (§90) — reuse openExceptions already loaded in enriched list
+    const txMap = new Map(enriched.map((t) => [t.id, t]));
+    const openExRows = enriched.flatMap((t) => t.openExceptions);
+    const exByComponent = new Map<string, typeof openExRows>();
+    for (const e of openExRows) {
+      const arr = exByComponent.get(e.componentCode) ?? [];
+      arr.push(e);
+      exByComponent.set(e.componentCode, arr);
+    }
     const byComponent = FINANCIAL_COMPONENTS.map((code) => {
-      const matches = openExRows.filter((e) => e.componentCode === code);
+      const matches = exByComponent.get(code) ?? [];
       const unitList = matches.map((m) => {
-        const tx = enriched.find((t) => t.id === m.transactionId);
+        const tx = txMap.get(m.transactionId);
         return {
           transactionId: m.transactionId,
           txCode: tx?.txCode ?? '—',

@@ -1,5 +1,5 @@
 import type { Request, Response, NextFunction } from 'express';
-import { eq, and } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import { db } from '../db/index.ts';
 import { roles, userRoles, users } from '../db/schema.ts';
@@ -20,13 +20,51 @@ export interface AuthRequest extends Request {
   auth?: AuthContext;
 }
 
-async function ensureRolesExist() {
-  for (const code of ROLE_CODES) {
-    await db
-      .insert(roles)
-      .values({ code, title: ROLE_TITLES[code], isSystem: true, isActive: true })
-      .onConflictDoNothing({ target: roles.code });
+interface CachedUserSync {
+  userId: string;
+  name: string;
+  email: string;
+  isActive: boolean;
+  assignedRoles: RoleCode[];
+  expiresAt: number;
+}
+
+const AUTH_CACHE_TTL_MS = 20_000;
+const AUTH_CACHE_MAX_SIZE = 500;
+const authSyncCache = new Map<string, CachedUserSync>();
+let rolesEnsuredPromise: Promise<void> | null = null;
+
+export function invalidateAuthCache(firebaseUid?: string): void {
+  if (firebaseUid) {
+    authSyncCache.delete(firebaseUid);
+  } else {
+    authSyncCache.clear();
   }
+}
+
+async function ensureRolesExistOnce(): Promise<void> {
+  if (!rolesEnsuredPromise) {
+    rolesEnsuredPromise = db
+      .insert(roles)
+      .values(ROLE_CODES.map((code) => ({ code, title: ROLE_TITLES[code], isSystem: true, isActive: true })))
+      .onConflictDoNothing({ target: roles.code })
+      .then(() => undefined)
+      .catch((err) => {
+        rolesEnsuredPromise = null;
+        throw err;
+      });
+  }
+  return rolesEnsuredPromise;
+}
+
+const VALID_ROLE_SET = new Set<string>(ROLE_CODES);
+
+function setAuthCache(firebaseUid: string, value: Omit<CachedUserSync, 'expiresAt'>): void {
+  if (authSyncCache.size >= AUTH_CACHE_MAX_SIZE) {
+    const oldestKey = authSyncCache.keys().next().value;
+    if (oldestKey) authSyncCache.delete(oldestKey);
+  }
+  authSyncCache.set(firebaseUid, { ...value, expiresAt: Date.now() + AUTH_CACHE_TTL_MS });
 }
 
 export async function syncUserAndRoles(params: {
@@ -34,18 +72,94 @@ export async function syncUserAndRoles(params: {
   email: string;
   name?: string;
 }): Promise<{ userId: string; name: string; email: string; isActive: boolean; assignedRoles: RoleCode[] }> {
-  await ensureRolesExist();
-
   const cleanEmail = params.email.trim().toLowerCase();
-  const fallbackName = cleanEmail.split('@')[0] ?? 'User';
   const providedName = (params.name ?? '').trim();
-  const displayName = providedName || fallbackName;
   const isSeededSuperAdmin = cleanEmail === SEEDED_SUPER_ADMIN_EMAIL;
 
-  // Check if user exists by firebaseUid or email (linking pre-created Admin users seamlessly)
-  let [userRow] = await db.select().from(users).where(eq(users.firebaseUid, params.firebaseUid)).limit(1);
+  // Fast path: warm in-memory cache (avoids redundant DB round-trips on burst parallel requests)
+  const cached = authSyncCache.get(params.firebaseUid);
+  if (cached && cached.expiresAt > Date.now() && (!providedName || cached.name === providedName)) {
+    return {
+      userId: cached.userId,
+      name: cached.name,
+      email: cached.email,
+      isActive: cached.isActive,
+      assignedRoles: cached.assignedRoles,
+    };
+  }
+
+  // Fast steady-state DB path: single JOIN query (never selects base64 esign_data_url)
+  const joinedRows = await db
+    .select({
+      userId: users.id,
+      name: users.name,
+      email: users.email,
+      isActive: users.isActive,
+      roleCode: roles.code,
+      userRoleActive: userRoles.isActive,
+    })
+    .from(users)
+    .leftJoin(userRoles, eq(userRoles.userId, users.id))
+    .leftJoin(roles, eq(userRoles.roleId, roles.id))
+    .where(eq(users.firebaseUid, params.firebaseUid));
+
+  const fallbackName = cleanEmail.split('@')[0] ?? 'User';
+
+  if (joinedRows.length > 0) {
+    const first = joinedRows[0];
+    let currentName = first.name;
+    const assignedRoles = Array.from(
+      new Set(
+        joinedRows
+          .filter((r) => r.userRoleActive && r.roleCode && VALID_ROLE_SET.has(r.roleCode))
+          .map((r) => r.roleCode as RoleCode)
+      )
+    );
+
+    const needsNameUpdate = Boolean(providedName && (!currentName || currentName === fallbackName));
+    const needsRoleSeed = assignedRoles.length === 0 || (isSeededSuperAdmin && !assignedRoles.includes('SUPER_ADMIN'));
+
+    if (!needsNameUpdate && !needsRoleSeed) {
+      const result = {
+        userId: first.userId,
+        name: currentName,
+        email: first.email,
+        isActive: first.isActive,
+        assignedRoles,
+      };
+      setAuthCache(params.firebaseUid, result);
+      return result;
+    }
+  }
+
+  // Slow path: new user, pre-created admin email link, missing name, or missing role
+  await ensureRolesExistOnce();
+
+  const displayName = providedName || fallbackName;
+  let [userRow] = await db
+    .select({
+      id: users.id,
+      firebaseUid: users.firebaseUid,
+      name: users.name,
+      email: users.email,
+      isActive: users.isActive,
+    })
+    .from(users)
+    .where(eq(users.firebaseUid, params.firebaseUid))
+    .limit(1);
+
   if (!userRow) {
-    const [byEmail] = await db.select().from(users).where(eq(users.email, cleanEmail)).limit(1);
+    const [byEmail] = await db
+      .select({
+        id: users.id,
+        name: users.name,
+        email: users.email,
+        isActive: users.isActive,
+      })
+      .from(users)
+      .where(eq(users.email, cleanEmail))
+      .limit(1);
+
     if (byEmail) {
       [userRow] = await db
         .update(users)
@@ -54,7 +168,13 @@ export async function syncUserAndRoles(params: {
           name: byEmail.name && byEmail.name !== fallbackName ? byEmail.name : displayName,
         })
         .where(eq(users.id, byEmail.id))
-        .returning();
+        .returning({
+          id: users.id,
+          firebaseUid: users.firebaseUid,
+          name: users.name,
+          email: users.email,
+          isActive: users.isActive,
+        });
     } else {
       [userRow] = await db
         .insert(users)
@@ -63,25 +183,39 @@ export async function syncUserAndRoles(params: {
           target: users.firebaseUid,
           set: { email: cleanEmail },
         })
-        .returning();
+        .returning({
+          id: users.id,
+          firebaseUid: users.firebaseUid,
+          name: users.name,
+          email: users.email,
+          isActive: users.isActive,
+        });
     }
   } else if (providedName && (!userRow.name || userRow.name === fallbackName)) {
     [userRow] = await db
       .update(users)
       .set({ name: providedName })
       .where(eq(users.id, userRow.id))
-      .returning();
+      .returning({
+        id: users.id,
+        firebaseUid: users.firebaseUid,
+        name: users.name,
+        email: users.email,
+        isActive: users.isActive,
+      });
   }
 
   let roleRows = await db
-    .select({ code: roles.code })
+    .select({ code: roles.code, isActive: userRoles.isActive })
     .from(userRoles)
     .innerJoin(roles, eq(userRoles.roleId, roles.id))
-    .where(and(eq(userRoles.userId, userRow.id), eq(userRoles.isActive, true)));
+    .where(eq(userRoles.userId, userRow.id));
+
+  let activeRoleCodes = roleRows.filter((r) => r.isActive).map((r) => r.code);
 
   // Only patelhet.0507@gmail.com is ever auto-assigned SUPER_ADMIN; all other new signups default to CRM.
-  if (isSeededSuperAdmin && !roleRows.some((r) => r.code === 'SUPER_ADMIN')) {
-    const [saRole] = await db.select().from(roles).where(eq(roles.code, 'SUPER_ADMIN')).limit(1);
+  if (isSeededSuperAdmin && !activeRoleCodes.includes('SUPER_ADMIN')) {
+    const [saRole] = await db.select({ id: roles.id }).from(roles).where(eq(roles.code, 'SUPER_ADMIN')).limit(1);
     if (saRole) {
       await db
         .insert(userRoles)
@@ -90,30 +224,32 @@ export async function syncUserAndRoles(params: {
           target: [userRoles.userId, userRoles.roleId],
           set: { isActive: true, isPrimary: true },
         });
-      roleRows = [...roleRows, { code: 'SUPER_ADMIN' }];
+      activeRoleCodes = [...activeRoleCodes, 'SUPER_ADMIN'];
     }
-  } else if (roleRows.length === 0) {
-    const [crmRole] = await db.select().from(roles).where(eq(roles.code, 'CRM')).limit(1);
+  } else if (activeRoleCodes.length === 0) {
+    const [crmRole] = await db.select({ id: roles.id }).from(roles).where(eq(roles.code, 'CRM')).limit(1);
     if (crmRole) {
       await db
         .insert(userRoles)
         .values({ userId: userRow.id, roleId: crmRole.id, isPrimary: true, isActive: true })
         .onConflictDoNothing();
-      roleRows = [{ code: 'CRM' }];
+      activeRoleCodes = ['CRM'];
     }
   }
 
-  const assignedRoles = roleRows
-    .map((r) => r.code as RoleCode)
-    .filter((code) => (ROLE_CODES as readonly string[]).includes(code));
+  const assignedRoles = Array.from(new Set(activeRoleCodes)).filter((code): code is RoleCode =>
+    VALID_ROLE_SET.has(code)
+  );
 
-  return {
+  const result = {
     userId: userRow.id,
     name: userRow.name,
     email: userRow.email,
     isActive: userRow.isActive,
     assignedRoles,
   };
+  setAuthCache(params.firebaseUid, result);
+  return result;
 }
 
 export const requireAuth = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {

@@ -28,7 +28,11 @@ import {
 } from '../shared/workflowEngine.ts';
 import { ROLE_CODES, WORKFLOW_TYPES, type RoleCode, type WorkflowStatus, type WorkflowType } from '../shared/types.ts';
 
-export async function getSystemSettings(): Promise<{
+const SETTINGS_CACHE_TTL_MS = 30_000;
+const OVERRIDES_CACHE_TTL_MS = 30_000;
+const DELEGATIONS_CACHE_TTL_MS = 15_000;
+
+export interface SystemSettingsValue {
   sroEntryRole: RoleCode;
   timezone: string;
   dailyReportTime: string;
@@ -36,7 +40,32 @@ export async function getSystemSettings(): Promise<{
   simulateDriveFailure: boolean;
   simulateEmailFailure: boolean;
   workflowBuilderRoles: RoleCode[];
-}> {
+}
+
+let cachedSettings: { value: SystemSettingsValue; expiresAt: number } | null = null;
+let cachedOverrides: { value: WorkflowOverrides; expiresAt: number } | null = null;
+const cachedDelegations = new Map<string, { value: ActiveDelegation[]; expiresAt: number }>();
+
+export function invalidateSettingsCache(): void {
+  cachedSettings = null;
+}
+
+export function invalidateWorkflowOverridesCache(): void {
+  cachedOverrides = null;
+}
+
+export function invalidateDelegationsCache(userId?: string): void {
+  if (userId) {
+    cachedDelegations.delete(userId);
+  } else {
+    cachedDelegations.clear();
+  }
+}
+
+export async function getSystemSettings(): Promise<SystemSettingsValue> {
+  if (cachedSettings && cachedSettings.expiresAt > Date.now()) {
+    return cachedSettings.value;
+  }
   const rows = await db.select().from(systemSettings);
   const map = new Map<string, Record<string, unknown>>();
   for (const r of rows) {
@@ -49,7 +78,7 @@ export async function getSystemSettings(): Promise<{
   const workflowBuilderRoles = Array.from(
     new Set(rawBuilderRoles.filter((r): r is RoleCode => typeof r === 'string' && validRoleSet.has(r)))
   );
-  return {
+  const value: SystemSettingsValue = {
     sroEntryRole: sro,
     timezone: String(config['timezone'] ?? 'Asia/Kolkata'),
     dailyReportTime: String(config['dailyReportTime'] ?? '10:00'),
@@ -58,6 +87,8 @@ export async function getSystemSettings(): Promise<{
     simulateEmailFailure: Boolean(config['simulateEmailFailure'] ?? false),
     workflowBuilderRoles,
   };
+  cachedSettings = { value, expiresAt: Date.now() + SETTINGS_CACHE_TTL_MS };
+  return value;
 }
 
 /**
@@ -65,6 +96,9 @@ export async function getSystemSettings(): Promise<{
  * Each row is re-validated against non-negotiable guardrails before being applied.
  */
 export async function getActiveWorkflowOverrides(): Promise<WorkflowOverrides> {
+  if (cachedOverrides && cachedOverrides.expiresAt > Date.now()) {
+    return cachedOverrides.value;
+  }
   const rows = await db
     .select()
     .from(workflowTemplates)
@@ -79,11 +113,14 @@ export async function getActiveWorkflowOverrides(): Promise<WorkflowOverrides> {
       overrides[wt] = stages;
     }
   }
+  cachedOverrides = { value: overrides, expiresAt: Date.now() + OVERRIDES_CACHE_TTL_MS };
   return overrides;
 }
 
-export async function getResolvedWorkflowDefinitions(): Promise<Record<WorkflowType, WorkflowDefinitionSpec>> {
-  const overrides = await getActiveWorkflowOverrides();
+export async function getResolvedWorkflowDefinitions(
+  preloadedOverrides?: WorkflowOverrides
+): Promise<Record<WorkflowType, WorkflowDefinitionSpec>> {
+  const overrides = preloadedOverrides ?? (await getActiveWorkflowOverrides());
   const resolved = {} as Record<WorkflowType, WorkflowDefinitionSpec>;
   for (const wt of WORKFLOW_TYPES) {
     resolved[wt] = resolveWorkflowSpec(wt, overrides) ?? WORKFLOW_DEFINITIONS[wt];
@@ -92,12 +129,16 @@ export async function getResolvedWorkflowDefinitions(): Promise<Record<WorkflowT
 }
 
 export async function getActiveDelegationsForUser(userId: string): Promise<ActiveDelegation[]> {
+  const hit = cachedDelegations.get(userId);
+  if (hit && hit.expiresAt > Date.now()) {
+    return hit.value;
+  }
   const rows = await db
     .select()
     .from(delegations)
     .where(and(eq(delegations.actingUserId, userId), eq(delegations.isActive, true)));
 
-  return rows
+  const value: ActiveDelegation[] = rows
     .filter((d) => !d.revokedAt)
     .map((d) => ({
       id: d.id,
@@ -110,6 +151,8 @@ export async function getActiveDelegationsForUser(userId: string): Promise<Activ
       isActive: d.isActive,
       revokedAt: d.revokedAt,
     }));
+  cachedDelegations.set(userId, { value, expiresAt: Date.now() + DELEGATIONS_CACHE_TTL_MS });
+  return value;
 }
 
 export async function appendAuditLog(entry: {
