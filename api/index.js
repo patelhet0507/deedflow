@@ -36,8 +36,6 @@ export default async function handler(req, res) {
         name: err?.name ?? 'Error',
         message: err?.message ?? String(err),
         errorCode: err?.code ?? null,
-        node: process.version,
-        stack: typeof err?.stack === 'string' ? err.stack.split('\n').slice(0, 12) : null,
       },
     });
     return;
