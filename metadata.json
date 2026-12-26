@@ -1,0 +1,6 @@
+{
+  "name": "DeedFlow",
+  "description": "Real estate customer document workflow, transaction tracking, financial control, physical custody, and immutable audit management system.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
