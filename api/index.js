@@ -5,7 +5,6 @@ var __export = (target, all) => {
 };
 
 // server.ts
-import "dotenv/config";
 import express from "express";
 import crypto from "crypto";
 import fs from "fs";
@@ -2871,8 +2870,19 @@ function buildAdminOptions() {
   }
   return { projectId };
 }
-var adminApp = getApps().length ? getApp() : initializeApp(buildAdminOptions());
-var adminAuth = getAuth(adminApp);
+var cachedAuth = null;
+function getAdminAuth() {
+  if (!cachedAuth) {
+    const adminApp = getApps().length ? getApp() : initializeApp(buildAdminOptions());
+    cachedAuth = getAuth(adminApp);
+  }
+  return cachedAuth;
+}
+var adminAuth = {
+  verifyIdToken: (...args) => getAdminAuth().verifyIdToken(...args),
+  createUser: (...args) => getAdminAuth().createUser(...args),
+  getUserByEmail: (...args) => getAdminAuth().getUserByEmail(...args)
+};
 
 // src/middleware/auth.ts
 import { eq as eq3, and as and2 } from "drizzle-orm";
@@ -6223,6 +6233,7 @@ app.use((err, _req, res, _next) => {
   apiError(res, err?.status || 500, "SERVER_ERROR", err?.message || "Unexpected server error.");
 });
 async function start() {
+  await import("dotenv/config");
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
@@ -6247,8 +6258,17 @@ if (!IS_VERCEL) {
     process.exit(1);
   });
 }
-var server_default = app;
+function handler(req, res) {
+  try {
+    return app(req, res);
+  } catch (err) {
+    console.error("Top-level handler error:", err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: { code: "SERVER_ERROR", message: err?.message ?? "Server error." } });
+    }
+  }
+}
 export {
   app,
-  server_default as default
+  handler as default
 };

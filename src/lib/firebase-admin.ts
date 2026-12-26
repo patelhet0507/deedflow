@@ -33,6 +33,21 @@ function buildAdminOptions(): AppOptions {
   return { projectId };
 }
 
-const adminApp = getApps().length ? getApp() : initializeApp(buildAdminOptions());
+let cachedAuth: ReturnType<typeof getAuth> | null = null;
 
-export const adminAuth = getAuth(adminApp);
+export function getAdminAuth() {
+  if (!cachedAuth) {
+    const adminApp = getApps().length ? getApp() : initializeApp(buildAdminOptions());
+    cachedAuth = getAuth(adminApp);
+  }
+  return cachedAuth;
+}
+
+export const adminAuth = {
+  verifyIdToken: (...args: Parameters<ReturnType<typeof getAuth>['verifyIdToken']>) =>
+    getAdminAuth().verifyIdToken(...args),
+  createUser: (...args: Parameters<ReturnType<typeof getAuth>['createUser']>) =>
+    getAdminAuth().createUser(...args),
+  getUserByEmail: (...args: Parameters<ReturnType<typeof getAuth>['getUserByEmail']>) =>
+    getAdminAuth().getUserByEmail(...args),
+};

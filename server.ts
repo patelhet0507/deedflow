@@ -1,4 +1,3 @@
-import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -3214,6 +3213,7 @@ app.use((err: any, _req: Request, res: Response, _next: express.NextFunction) =>
 
 // ── Serve Vite Dev / Production Dist (Standalone / AI Studio) ───────────────
 async function start() {
+  await import('dotenv/config');
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -3241,5 +3241,15 @@ if (!IS_VERCEL) {
   });
 }
 
+export default function handler(req: Request, res: Response) {
+  try {
+    return app(req, res);
+  } catch (err: any) {
+    console.error('Top-level handler error:', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: { code: 'SERVER_ERROR', message: err?.message ?? 'Server error.' } });
+    }
+  }
+}
+
 export { app };
-export default app;
