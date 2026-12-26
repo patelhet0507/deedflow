@@ -6200,6 +6200,22 @@ app.post("/api/v1/notifications/read-all", requireAuth, async (req, res) => {
   await db.update(notifications).set({ isRead: true, readAt: /* @__PURE__ */ new Date() }).where(eq5(notifications.recipientUserId, req.auth.userId));
   res.json({ ok: true });
 });
+app.use("/api", (req, res) => {
+  apiError(res, 404, "API_NOT_FOUND", `API route not found: ${req.method} ${req.originalUrl}`);
+});
+app.use((err, _req, res, _next) => {
+  if (err?.code === "LIMIT_FILE_SIZE") {
+    return apiError(
+      res,
+      413,
+      "FILE_TOO_LARGE",
+      IS_VERCEL ? "Uploaded file exceeds the 4 MB serverless limit on Vercel." : "Uploaded file exceeds the 15 MB size limit."
+    );
+  }
+  console.error("Unhandled Express error:", err);
+  if (res.headersSent) return;
+  apiError(res, err?.status || 500, "SERVER_ERROR", err?.message || "Unexpected server error.");
+});
 async function start() {
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");

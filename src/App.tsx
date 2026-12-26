@@ -91,8 +91,17 @@ export default function App() {
         setSettings(mj.settings);
         setUnreadCount(mj.unreadNotifications ?? 0);
       } else {
-        const ej = await meRes.json().catch(() => null);
-        throw new Error(ej?.error?.message ?? 'Unable to load workspace profile.');
+        const rawText = await meRes.text().catch(() => '');
+        let serverMsg = '';
+        try {
+          const ej = JSON.parse(rawText);
+          serverMsg = ej?.error?.message ?? '';
+        } catch {
+          serverMsg = '';
+        }
+        const statusHint = `HTTP ${meRes.status}`;
+        const detail = serverMsg || (rawText ? rawText.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140) : '');
+        throw new Error(detail ? `${detail} (${statusHint})` : `Unable to load workspace profile (${statusHint}).`);
       }
       if (mastersRes.ok) setMasters(await mastersRes.json());
       if (dashRes.ok) setDashboard(await dashRes.json());
