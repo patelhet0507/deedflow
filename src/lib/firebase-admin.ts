@@ -2,6 +2,12 @@ import { initializeApp, getApps, getApp, cert, type AppOptions } from 'firebase-
 import { getAuth } from 'firebase-admin/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 
+export function hasAdminCredentials(): boolean {
+  if (process.env['FIREBASE_SERVICE_ACCOUNT_JSON']?.trim()) return true;
+  if (process.env['FIREBASE_CLIENT_EMAIL']?.trim() && process.env['FIREBASE_PRIVATE_KEY']?.trim()) return true;
+  return false;
+}
+
 function buildAdminOptions(): AppOptions {
   const serviceAccountJson = process.env['FIREBASE_SERVICE_ACCOUNT_JSON']?.trim();
   if (serviceAccountJson) {
@@ -48,6 +54,8 @@ export const adminAuth = {
     getAdminAuth().verifyIdToken(...args),
   createUser: (...args: Parameters<ReturnType<typeof getAuth>['createUser']>) =>
     getAdminAuth().createUser(...args),
+  updateUser: (...args: Parameters<ReturnType<typeof getAuth>['updateUser']>) =>
+    getAdminAuth().updateUser(...args),
   getUserByEmail: (...args: Parameters<ReturnType<typeof getAuth>['getUserByEmail']>) =>
     getAdminAuth().getUserByEmail(...args),
 };

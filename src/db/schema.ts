@@ -60,6 +60,28 @@ export const userRoles = pgTable(
   (t) => [uniqueIndex('user_roles_user_role_uq').on(t.userId, t.roleId)]
 );
 
+export const inviteTokens = pgTable(
+  'invite_tokens',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id),
+    email: text('email').notNull(),
+    tokenHash: text('token_hash').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdByUserId: uuid('created_by_user_id').references(() => users.id),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('invite_tokens_hash_uq').on(t.tokenHash),
+    index('invite_tokens_user_idx').on(t.userId),
+    index('invite_tokens_email_idx').on(t.email),
+  ]
+);
+
 export const delegations = pgTable('delegations', {
   id: uuid('id').defaultRandom().primaryKey(),
   originalUserId: uuid('original_user_id')

@@ -120,7 +120,7 @@ export const GLOSSARY = {
   phBookingSource: 'Name of a new way buyers find projects (for example: Website, Exhibition, or Walk-in).',
   phPaymentPlan: 'Name of a new payment schedule option (for example: 20-80 Subvention Plan).',
   phNewUserName: 'Full name of the team member you are inviting or adding.',
-  phNewUserEmail: 'Their email address. They will use this exact email to sign in or sign up.',
+  phNewUserEmail: 'Their email address. DeedFlow emails a single-use, expiring login link to this address.',
   phNewUserPassword: 'Optional. Set a starting password (6+ chars) so they can log in right away, or leave blank so they set their own later.',
   phDelegationReason: 'Briefly explain why tasks are being handed over (for example: "On leave from Monday to Friday").',
   phReportFilter: 'Type any word, unit number, buyer name, or status to narrow down the table rows below.',

@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from './src/db/index.ts';
 import {
@@ -20,6 +20,7 @@ import {
   financialChangeLogs,
   financialExceptions,
   financialVerifications,
+  inviteTokens,
   loanCheques,
   notificationOutbox,
   notifications,
@@ -54,7 +55,8 @@ import {
   recomputeTransactionAndUnitStatus,
 } from './src/db/service.ts';
 import { runSeedIfEmpty } from './src/db/seed.ts';
-import { adminAuth } from './src/lib/firebase-admin.ts';
+import { adminAuth, hasAdminCredentials } from './src/lib/firebase-admin.ts';
+import { getInviteExpiryHours, sendInviteEmail } from './src/lib/mailer.ts';
 import { invalidateAuthCache, requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { generateReport, loadTransactionEnrichedList, toCsv } from './src/server/reports.ts';
 import {
@@ -140,6 +142,303 @@ function requireRoles(req: AuthRequest, res: Response, allowed: RoleCode[], mess
 // ── Health ───────────────────────────────────────────────────────────────────
 app.get('/api/v1/health', (_req, res) => {
   res.json({ ok: true, service: 'deedflow' });
+});
+
+// ── Invite-Only Token Helpers & Endpoints ────────────────────────────────────
+function hashInviteToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+function isValidRawInviteToken(rawToken: unknown): rawToken is string {
+  return typeof rawToken === 'string' && /^[A-Za-z0-9_-]{32,128}$/.test(rawToken);
+}
+
+function resolveSafeAppBaseUrl(req: Request): string {
+  const configured = (process.env['APP_URL'] ?? '').trim().replace(/\/+$/, '');
+  if (configured && configured !== 'MY_APP_URL') {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return `${parsed.protocol}//${parsed.host}`;
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+  const rawProto = String(req.headers['x-forwarded-proto'] ?? req.protocol ?? 'https').split(',')[0].trim();
+  const proto = rawProto === 'http' ? 'http' : 'https';
+  const rawHost = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '').split(',')[0].trim();
+  if (/^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(rawHost)) {
+    return `${proto}://${rawHost}`;
+  }
+  return 'http://localhost:3000';
+}
+
+async function issueAndEmailInvite(params: {
+  userId: string;
+  email: string;
+  name: string;
+  roleCodes: RoleCode[];
+  inviterUserId: string;
+  inviterName: string;
+  req: Request;
+}): Promise<{ emailSent: boolean; expiresAt: Date; emailError?: string }> {
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + getInviteExpiryHours() * 3600_000);
+  const rawToken = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = hashInviteToken(rawToken);
+
+  // Revoke any previous unused invite tokens for this user before issuing a new one
+  await db
+    .update(inviteTokens)
+    .set({ revokedAt: now })
+    .where(and(eq(inviteTokens.userId, params.userId), isNull(inviteTokens.usedAt), isNull(inviteTokens.revokedAt)));
+
+  await db.insert(inviteTokens).values({
+    userId: params.userId,
+    email: params.email.toLowerCase(),
+    tokenHash,
+    expiresAt,
+    createdByUserId: params.inviterUserId,
+  });
+
+  const baseUrl = resolveSafeAppBaseUrl(params.req);
+  const inviteUrl = `${baseUrl}/?invite=${encodeURIComponent(rawToken)}`;
+  const roleTitles = params.roleCodes.map((rc) => ROLE_TITLES[rc] ?? rc);
+
+  const mailResult = await sendInviteEmail({
+    to: params.email,
+    recipientName: params.name,
+    roleTitles,
+    inviterName: params.inviterName,
+    inviteUrl,
+    expiresAt,
+  });
+
+  // Log delivery status in outbox WITHOUT ever storing the raw token or invite URL
+  try {
+    await db.insert(notificationOutbox).values({
+      recipientEmail: params.email,
+      eventCode: 'USER_INVITE',
+      subject: 'Your DeedFlow Invitation — Set Up Your Login',
+      bodyText: `Single-use invitation link issued (expires ${expiresAt.toISOString()}). Link redacted for security.`,
+      status: mailResult.sent ? 'SENT' : 'FAILED',
+      attemptCount: 1,
+      maxAttempts: 5,
+      lastError: mailResult.sent ? '' : mailResult.error,
+      sentAt: mailResult.sent ? new Date() : null,
+      nextRetryAt: mailResult.sent ? new Date() : new Date(Date.now() + 5 * 60_000),
+    });
+  } catch (outboxErr) {
+    console.error('Failed to record invite email status in outbox:', outboxErr);
+  }
+
+  return mailResult.sent
+    ? { emailSent: true, expiresAt }
+    : { emailSent: false, expiresAt, emailError: mailResult.error };
+}
+
+async function lookupValidInvite(rawToken: string) {
+  const tokenHash = hashInviteToken(rawToken);
+  const now = new Date();
+  const [row] = await db
+    .select({
+      inviteId: inviteTokens.id,
+      userId: inviteTokens.userId,
+      email: inviteTokens.email,
+      expiresAt: inviteTokens.expiresAt,
+      usedAt: inviteTokens.usedAt,
+      revokedAt: inviteTokens.revokedAt,
+      userName: users.name,
+      userActive: users.isActive,
+      firebaseUid: users.firebaseUid,
+    })
+    .from(inviteTokens)
+    .innerJoin(users, eq(inviteTokens.userId, users.id))
+    .where(eq(inviteTokens.tokenHash, tokenHash))
+    .limit(1);
+
+  if (!row || !row.userActive || row.usedAt || row.revokedAt || row.expiresAt.getTime() <= now.getTime()) {
+    return null;
+  }
+  return row;
+}
+
+app.get('/api/v1/auth/invite/verify', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const rawToken = req.query.token;
+  if (!isValidRawInviteToken(rawToken)) {
+    return apiError(res, 400, 'INVITE_INVALID', 'This invitation link is invalid, already used, or expired.');
+  }
+  try {
+    const invite = await lookupValidInvite(rawToken);
+    if (!invite) {
+      return apiError(res, 400, 'INVITE_INVALID', 'This invitation link is invalid, already used, or expired.');
+    }
+    const roleRows = await db
+      .select({ code: roles.code, title: roles.title })
+      .from(userRoles)
+      .innerJoin(roles, eq(userRoles.roleId, roles.id))
+      .where(and(eq(userRoles.userId, invite.userId), eq(userRoles.isActive, true)));
+
+    res.json({
+      valid: true,
+      email: invite.email,
+      name: invite.userName,
+      roleTitles: roleRows.map((r) => r.title),
+      expiresAt: invite.expiresAt,
+      hasFirebaseAccount: !invite.firebaseUid.startsWith('pending-'),
+      canSetPasswordServerSide: hasAdminCredentials(),
+    });
+  } catch (err) {
+    console.error('GET /auth/invite/verify failed:', err);
+    apiError(res, 500, 'SERVER_ERROR', 'Unable to verify invitation link.');
+  }
+});
+
+app.post('/api/v1/auth/invite/accept', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const parsed = z
+    .object({
+      token: z.string(),
+      password: z.string().min(8, 'Password must be at least 8 characters.').max(128),
+    })
+    .safeParse(req.body);
+  if (!parsed.success || !isValidRawInviteToken(parsed.data.token)) {
+    return apiError(res, 400, 'VALIDATION_FAILED', parsed.success ? 'Invalid invitation link.' : 'Password must be at least 8 characters.');
+  }
+  try {
+    const invite = await lookupValidInvite(parsed.data.token);
+    if (!invite) {
+      return apiError(res, 400, 'INVITE_INVALID', 'This invitation link is invalid, already used, or expired.');
+    }
+
+    if (!hasAdminCredentials()) {
+      // Client completes Firebase account creation/sign-in and immediately calls /api/v1/auth/invite/consume with verified ID token.
+      return res.json({ mode: 'CLIENT_COMPLETE', email: invite.email, name: invite.userName });
+    }
+
+    // Atomically mark invite consumed before provisioning Firebase credentials (single-use guarantee)
+    const now = new Date();
+    const [consumed] = await db
+      .update(inviteTokens)
+      .set({ usedAt: now })
+      .where(
+        and(
+          eq(inviteTokens.id, invite.inviteId),
+          isNull(inviteTokens.usedAt),
+          isNull(inviteTokens.revokedAt),
+          gt(inviteTokens.expiresAt, now)
+        )
+      )
+      .returning({ id: inviteTokens.id });
+    if (!consumed) {
+      return apiError(res, 400, 'INVITE_INVALID', 'This invitation link is invalid, already used, or expired.');
+    }
+
+    let fbUid = invite.firebaseUid;
+    try {
+      const existingFb = await adminAuth.getUserByEmail(invite.email);
+      await adminAuth.updateUser(existingFb.uid, {
+        password: parsed.data.password,
+        displayName: invite.userName,
+        emailVerified: true,
+      });
+      fbUid = existingFb.uid;
+    } catch {
+      const createdFb = await adminAuth.createUser({
+        email: invite.email,
+        password: parsed.data.password,
+        displayName: invite.userName,
+        emailVerified: true,
+      });
+      fbUid = createdFb.uid;
+    }
+
+    await db.update(users).set({ firebaseUid: fbUid }).where(eq(users.id, invite.userId));
+    invalidateAuthCache(fbUid);
+    invalidateAuthCache(invite.firebaseUid);
+
+    await appendAuditLog({
+      entityType: 'USER',
+      entityId: invite.userId,
+      action: 'ACCEPT_INVITE',
+      actorUserId: invite.userId,
+      actualRoleCode: 'INVITED_USER',
+      remark: `${invite.userName} (${invite.email}) accepted their secure invitation link and activated their login.`,
+      ipAddress: clientIp(req),
+    });
+
+    res.json({ mode: 'SERVER_COMPLETED', email: invite.email, name: invite.userName });
+  } catch (err) {
+    console.error('POST /auth/invite/accept failed:', err);
+    apiError(res, 500, 'SERVER_ERROR', 'Unable to activate invitation right now.');
+  }
+});
+
+app.post('/api/v1/auth/invite/consume', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return apiError(res, 401, 'UNAUTHORIZED', 'Missing authentication token.');
+  }
+  const rawToken = req.body?.token;
+  if (!isValidRawInviteToken(rawToken)) {
+    return apiError(res, 400, 'INVITE_INVALID', 'This invitation link is invalid, already used, or expired.');
+  }
+
+  try {
+    const idToken = authHeader.slice('Bearer '.length).trim();
+    const decoded = await adminAuth.verifyIdToken(idToken);
+    const verifiedEmail = (decoded.email ?? '').trim().toLowerCase();
+    if (!verifiedEmail) {
+      return apiError(res, 400, 'EMAIL_MISSING', 'Verified email address is required.');
+    }
+
+    const invite = await lookupValidInvite(rawToken);
+    if (!invite) {
+      return apiError(res, 400, 'INVITE_INVALID', 'This invitation link is invalid, already used, or expired.');
+    }
+    if (verifiedEmail !== invite.email.toLowerCase()) {
+      return apiError(res, 403, 'EMAIL_MISMATCH', 'Please sign in with the exact email address this invitation was sent to.');
+    }
+
+    const now = new Date();
+    const [consumed] = await db
+      .update(inviteTokens)
+      .set({ usedAt: now })
+      .where(
+        and(
+          eq(inviteTokens.id, invite.inviteId),
+          isNull(inviteTokens.usedAt),
+          isNull(inviteTokens.revokedAt),
+          gt(inviteTokens.expiresAt, now)
+        )
+      )
+      .returning({ id: inviteTokens.id });
+    if (!consumed) {
+      return apiError(res, 400, 'INVITE_INVALID', 'This invitation link is invalid, already used, or expired.');
+    }
+
+    await db.update(users).set({ firebaseUid: decoded.uid }).where(eq(users.id, invite.userId));
+    invalidateAuthCache(decoded.uid);
+    invalidateAuthCache(invite.firebaseUid);
+
+    await appendAuditLog({
+      entityType: 'USER',
+      entityId: invite.userId,
+      action: 'ACCEPT_INVITE',
+      actorUserId: invite.userId,
+      actualRoleCode: 'INVITED_USER',
+      remark: `${invite.userName} (${invite.email}) accepted their secure invitation link and signed in.`,
+      ipAddress: clientIp(req),
+    });
+
+    res.json({ ok: true, email: invite.email });
+  } catch (err) {
+    console.error('POST /auth/invite/consume failed:', err);
+    apiError(res, 401, 'UNAUTHORIZED', 'Invalid authentication token or expired invitation.');
+  }
 });
 
 // ── Auth Session & Role Context ──────────────────────────────────────────────
@@ -608,8 +907,8 @@ app.post('/api/v1/admin/users', requireAuth, async (req: AuthRequest, res) => {
             return apiError(res, 409, 'DUPLICATE_USER', 'This email already has a sign-in account.');
           }
         } else {
-          // Proceed by creating the pre-authorized DB record so user can sign up with this email
-          firebaseNote = 'User added with assigned roles. They can complete registration via Create Account or Google Sign-In.';
+          // Proceed by creating the pre-authorized DB record; user activates via emailed expiring invite link
+          firebaseNote = '';
         }
       }
     }
@@ -645,26 +944,105 @@ app.post('/api/v1/admin/users', requireAuth, async (req: AuthRequest, res) => {
         .onConflictDoNothing();
     }
 
+    const inviteResult = await issueAndEmailInvite({
+      userId: created.id,
+      email: cleanEmail,
+      name: cleanName,
+      roleCodes: uniqueRoles,
+      inviterUserId: req.auth!.userId,
+      inviterName: req.auth!.name,
+      req,
+    });
+
     await appendAuditLog({
       entityType: 'USER',
       entityId: created.id,
       action: 'CREATE_USER',
       actorUserId: req.auth!.userId,
       actualRoleCode: 'SUPER_ADMIN',
-      newValueJson: { name: cleanName, email: cleanEmail, roleCodes: uniqueRoles, firebaseAccountCreated, hasEsign: true },
-      remark: `Added user ${cleanName} (${cleanEmail}) with e-signature and roles: ${uniqueRoles.join(', ')}`,
+      newValueJson: {
+        name: cleanName,
+        email: cleanEmail,
+        roleCodes: uniqueRoles,
+        firebaseAccountCreated,
+        hasEsign: true,
+        inviteSent: inviteResult.emailSent,
+        inviteExpiresAt: inviteResult.expiresAt.toISOString(),
+      },
+      remark: `Added user ${cleanName} (${cleanEmail}) with e-signature and roles: ${uniqueRoles.join(', ')}. Invite email ${inviteResult.emailSent ? 'sent' : 'pending SMTP config'}.`,
       ipAddress: clientIp(req),
     });
 
     res.status(201).json({
       user: { ...created, hasEsign: true, roles: uniqueRoles },
       firebaseAccountCreated,
+      inviteSent: inviteResult.emailSent,
+      inviteExpiresAt: inviteResult.expiresAt,
+      inviteError: inviteResult.emailError ?? null,
       note: firebaseNote,
     });
   } catch (err: any) {
     if (err?.code === '23505') return apiError(res, 409, 'DUPLICATE_USER', 'A user with this email already exists.');
     console.error('POST /admin/users failed:', err);
     apiError(res, 500, 'SERVER_ERROR', 'Failed to create user.');
+  }
+});
+
+// Super Admin: resend a fresh single-use expiring invite email (revokes previous unused tokens)
+app.post('/api/v1/admin/users/:id/resend-invite', requireAuth, async (req: AuthRequest, res) => {
+  if (!req.auth!.isSuperAdmin) return apiError(res, 403, 'FORBIDDEN_ROLE', 'Only Super Admin can resend invitation emails.');
+  try {
+    const [target] = await db
+      .select({ id: users.id, name: users.name, email: users.email, isActive: users.isActive })
+      .from(users)
+      .where(eq(users.id, req.params.id))
+      .limit(1);
+    if (!target) return apiError(res, 404, 'NOT_FOUND', 'User not found.');
+    if (!target.isActive) return apiError(res, 400, 'USER_INACTIVE', 'Activate this user before sending an invitation email.');
+
+    const roleRows = await db
+      .select({ code: roles.code })
+      .from(userRoles)
+      .innerJoin(roles, eq(userRoles.roleId, roles.id))
+      .where(and(eq(userRoles.userId, target.id), eq(userRoles.isActive, true)));
+    const roleCodes = roleRows.map((r) => r.code as RoleCode).filter((c) => (ROLE_CODES as readonly string[]).includes(c));
+
+    const inviteResult = await issueAndEmailInvite({
+      userId: target.id,
+      email: target.email,
+      name: target.name,
+      roleCodes,
+      inviterUserId: req.auth!.userId,
+      inviterName: req.auth!.name,
+      req,
+    });
+
+    await appendAuditLog({
+      entityType: 'USER',
+      entityId: target.id,
+      action: 'RESEND_INVITE',
+      actorUserId: req.auth!.userId,
+      actualRoleCode: 'SUPER_ADMIN',
+      newValueJson: {
+        inviteSent: inviteResult.emailSent,
+        inviteExpiresAt: inviteResult.expiresAt.toISOString(),
+      },
+      remark: `Resent secure invite link to ${target.name} (${target.email}). Status: ${inviteResult.emailSent ? 'SENT' : 'FAILED'}.`,
+      ipAddress: clientIp(req),
+    });
+
+    if (!inviteResult.emailSent) {
+      return apiError(res, 502, 'SMTP_ERROR', inviteResult.emailError ?? 'Failed to send invitation email.');
+    }
+
+    res.json({
+      ok: true,
+      inviteSent: true,
+      inviteExpiresAt: inviteResult.expiresAt,
+    });
+  } catch (err) {
+    console.error('POST /admin/users/:id/resend-invite failed:', err);
+    apiError(res, 500, 'SERVER_ERROR', 'Failed to resend invitation email.');
   }
 });
 
@@ -737,6 +1115,13 @@ app.patch('/api/v1/admin/users/:id/status', requireAuth, async (req: AuthRequest
       .set({ isActive: parsed.data.isActive })
       .where(eq(users.id, targetUserId))
       .returning();
+
+    if (!parsed.data.isActive) {
+      await db
+        .update(inviteTokens)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(inviteTokens.userId, targetUserId), isNull(inviteTokens.usedAt), isNull(inviteTokens.revokedAt)));
+    }
 
     await appendAuditLog({
       entityType: 'USER',

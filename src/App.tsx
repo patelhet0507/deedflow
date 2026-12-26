@@ -18,14 +18,14 @@ import {
 import {
   auth,
   authFetch,
+  completeInvitedEmailSignUp,
   logOut,
   requestPasswordReset,
   signInWithEmail,
   signInWithGoogle,
-  signUpWithEmail,
 } from './lib/firebase.ts';
 import { ROLE_TITLES, type RoleCode } from './shared/types.ts';
-import { SignedOutScreen } from './components/SignedOutScreen.tsx';
+import { SignedOutScreen, type VerifiedInviteInfo } from './components/SignedOutScreen.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
 import { TasksView } from './components/TasksView.tsx';
 import { NewAllocationModal } from './components/NewAllocationModal.tsx';
@@ -48,6 +48,10 @@ export default function App() {
   const [signingIn, setSigningIn] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [authSuccess, setAuthSuccess] = useState<string | null>(null);
+  const [inviteToken, setInviteToken] = useState<string | null>(null);
+  const [inviteInfo, setInviteInfo] = useState<VerifiedInviteInfo | null>(null);
+  const [inviteLoading, setInviteLoading] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
 
   const [me, setMe] = useState<any>(null);
   const [settings, setSettings] = useState<any>(null);
@@ -93,11 +97,18 @@ export default function App() {
       } else {
         const rawText = await meRes.text().catch(() => '');
         let serverMsg = '';
+        let serverCode = '';
         try {
           const ej = JSON.parse(rawText);
           serverMsg = ej?.error?.message ?? '';
+          serverCode = ej?.error?.code ?? '';
         } catch {
           serverMsg = '';
+        }
+        if (meRes.status === 403 && (serverCode === 'NOT_INVITED' || serverCode === 'ACCOUNT_DEACTIVATED')) {
+          setAuthNotice(serverMsg || 'Access denied. This workspace is invite-only.');
+          await logOut().catch(() => undefined);
+          return;
         }
         const statusHint = `HTTP ${meRes.status}`;
         const detail = serverMsg || (rawText ? rawText.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140) : '');
@@ -139,12 +150,47 @@ export default function App() {
     }
   }, []);
 
+  // Read ?invite=<token> once on mount, immediately strip from URL bar so token does not persist in history/referrers
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get('invite');
+    if (!token) return;
+
+    window.history.replaceState({}, '', window.location.pathname);
+    setInviteToken(token);
+    setInviteLoading(true);
+    setInviteError(null);
+    fetch(`/api/v1/auth/invite/verify?token=${encodeURIComponent(token)}`, { cache: 'no-store' })
+      .then(async (res) => {
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.valid) {
+          throw new Error(json?.error?.message ?? 'This invitation link is invalid, already used, or expired.');
+        }
+        setInviteInfo({
+          email: json.email,
+          name: json.name,
+          roleTitles: json.roleTitles ?? [],
+          expiresAt: json.expiresAt,
+          hasFirebaseAccount: Boolean(json.hasFirebaseAccount),
+          canSetPasswordServerSide: Boolean(json.canSetPasswordServerSide),
+        });
+      })
+      .catch((err: any) => {
+        setInviteToken(null);
+        setInviteInfo(null);
+        setInviteError(err?.message ?? 'This invitation link is invalid, already used, or expired.');
+      })
+      .finally(() => setInviteLoading(false));
+  }, []);
+
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
       setFbUser(u);
       setAuthReady(true);
       if (u) {
-        loadWorkspace();
+        if (!inviteToken) {
+          loadWorkspace();
+        }
       } else {
         setMe(null);
         setDashboard(null);
@@ -154,7 +200,7 @@ export default function App() {
       }
     });
     return unsub;
-  }, [loadWorkspace]);
+  }, [loadWorkspace, inviteToken]);
 
   const formatAuthError = (err: any): string => {
     const code = String(err?.code ?? '');
@@ -205,21 +251,75 @@ export default function App() {
     }
   };
 
-  const handleEmailSignUp = async (name: string, email: string, password: string, esignDataUrl: string) => {
+  const consumeInviteWithCurrentAuth = async (token: string) => {
+    const res = await authFetch('/api/v1/auth/invite/consume', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok) {
+      await logOut().catch(() => undefined);
+      throw new Error(json?.error?.message ?? 'Unable to accept this invitation link.');
+    }
+    setInviteToken(null);
+    setInviteInfo(null);
+    setInviteError(null);
+    await loadWorkspace();
+  };
+
+  const handleAcceptInvitePassword = async (password: string) => {
+    if (!inviteToken || !inviteInfo) return;
     setSigningIn(true);
     setAuthNotice(null);
     setAuthSuccess(null);
     try {
-      await signUpWithEmail(name, email, password);
-      const esignRes = await authFetch('/api/v1/auth/me/esign', {
-        method: 'PUT',
-        body: JSON.stringify({ esignDataUrl }),
+      const acceptRes = await fetch('/api/v1/auth/invite/accept', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: inviteToken, password }),
       });
-      if (!esignRes.ok) {
-        const ej = await esignRes.json().catch(() => null);
-        setGlobalError(ej?.error?.message ?? 'Account created, but e-signature upload failed. Please upload it from My E-Sign.');
+      const acceptJson = await acceptRes.json().catch(() => null);
+      if (!acceptRes.ok) {
+        throw new Error(acceptJson?.error?.message ?? 'This invitation link is invalid, already used, or expired.');
       }
-      await loadWorkspace();
+
+      if (acceptJson?.mode === 'SERVER_COMPLETED') {
+        await signInWithEmail(inviteInfo.email, password);
+        setInviteToken(null);
+        setInviteInfo(null);
+        setInviteError(null);
+        await loadWorkspace();
+        return;
+      }
+
+      // Client-completed fallback (when Firebase Service Account key is not configured)
+      try {
+        await completeInvitedEmailSignUp(inviteInfo.name, inviteInfo.email, password);
+      } catch (fbErr: any) {
+        if (fbErr?.code === 'auth/email-already-in-use') {
+          await signInWithEmail(inviteInfo.email, password).catch(() => {
+            throw new Error('This email already has an account. Enter your existing password or click Accept with Google.');
+          });
+        } else {
+          throw fbErr;
+        }
+      }
+      await consumeInviteWithCurrentAuth(inviteToken);
+    } catch (err: any) {
+      setAuthNotice(formatAuthError(err));
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleAcceptInviteGoogle = async () => {
+    if (!inviteToken) return;
+    setSigningIn(true);
+    setAuthNotice(null);
+    setAuthSuccess(null);
+    try {
+      await signInWithGoogle();
+      await consumeInviteWithCurrentAuth(inviteToken);
     } catch (err: any) {
       setAuthNotice(formatAuthError(err));
     } finally {
@@ -308,19 +408,29 @@ export default function App() {
     );
   }
 
-  if (!fbUser) {
+  if (!fbUser || inviteInfo || inviteLoading) {
     return (
       <SignedOutScreen
         onGoogleSignIn={handleSignIn}
         onEmailSignIn={handleEmailSignIn}
-        onEmailSignUp={handleEmailSignUp}
         onResetPassword={handleResetPassword}
+        inviteInfo={inviteInfo}
+        inviteLoading={inviteLoading}
+        inviteError={inviteError}
+        onAcceptInvitePassword={handleAcceptInvitePassword}
+        onAcceptInviteGoogle={handleAcceptInviteGoogle}
+        onDismissInvite={() => {
+          setInviteToken(null);
+          setInviteInfo(null);
+          setInviteError(null);
+        }}
         isSigningIn={signingIn}
         notice={authNotice}
         successNotice={authSuccess}
         onClearNotice={() => {
           setAuthNotice(null);
           setAuthSuccess(null);
+          setInviteError(null);
         }}
       />
     );

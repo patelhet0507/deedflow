@@ -5,6 +5,14 @@ import { db } from '../db/index.ts';
 import { roles, userRoles, users } from '../db/schema.ts';
 import { ROLE_CODES, ROLE_TITLES, SEEDED_SUPER_ADMIN_EMAIL, type RoleCode } from '../shared/types.ts';
 
+export class NotInvitedError extends Error {
+  code = 'NOT_INVITED';
+  constructor(message = 'Access denied. This workspace is invite-only. Ask your Super Admin to add your email and send you an invite link.') {
+    super(message);
+    this.name = 'NotInvitedError';
+  }
+}
+
 export interface AuthContext {
   userId: string;
   firebaseUid: string;
@@ -107,7 +115,6 @@ export async function syncUserAndRoles(params: {
 
   if (joinedRows.length > 0) {
     const first = joinedRows[0];
-    let currentName = first.name;
     const assignedRoles = Array.from(
       new Set(
         joinedRows
@@ -116,13 +123,13 @@ export async function syncUserAndRoles(params: {
       )
     );
 
-    const needsNameUpdate = Boolean(providedName && (!currentName || currentName === fallbackName));
+    const needsNameUpdate = Boolean(providedName && (!first.name || first.name === fallbackName));
     const needsRoleSeed = assignedRoles.length === 0 || (isSeededSuperAdmin && !assignedRoles.includes('SUPER_ADMIN'));
 
     if (!needsNameUpdate && !needsRoleSeed) {
       const result = {
         userId: first.userId,
-        name: currentName,
+        name: first.name,
         email: first.email,
         isActive: first.isActive,
         assignedRoles,
@@ -132,7 +139,7 @@ export async function syncUserAndRoles(params: {
     }
   }
 
-  // Slow path: new user, pre-created admin email link, missing name, or missing role
+  // Slow path: link pre-invited user by email, provision sole Super Admin, or update missing name/role
   await ensureRolesExistOnce();
 
   const displayName = providedName || fallbackName;
@@ -161,6 +168,15 @@ export async function syncUserAndRoles(params: {
       .limit(1);
 
     if (byEmail) {
+      if (!byEmail.isActive) {
+        return {
+          userId: byEmail.id,
+          name: byEmail.name,
+          email: byEmail.email,
+          isActive: false,
+          assignedRoles: [],
+        };
+      }
       [userRow] = await db
         .update(users)
         .set({
@@ -175,7 +191,8 @@ export async function syncUserAndRoles(params: {
           email: users.email,
           isActive: users.isActive,
         });
-    } else {
+    } else if (isSeededSuperAdmin) {
+      // Only the primary seeded Super Admin may auto-initialize on first login; all others must be added by Super Admin.
       [userRow] = await db
         .insert(users)
         .values({ firebaseUid: params.firebaseUid, email: cleanEmail, name: displayName, isActive: true })
@@ -190,6 +207,8 @@ export async function syncUserAndRoles(params: {
           email: users.email,
           isActive: users.isActive,
         });
+    } else {
+      throw new NotInvitedError();
     }
   } else if (providedName && (!userRow.name || userRow.name === fallbackName)) {
     [userRow] = await db
@@ -205,7 +224,7 @@ export async function syncUserAndRoles(params: {
       });
   }
 
-  let roleRows = await db
+  const roleRows = await db
     .select({ code: roles.code, isActive: userRoles.isActive })
     .from(userRoles)
     .innerJoin(roles, eq(userRoles.roleId, roles.id))
@@ -213,7 +232,6 @@ export async function syncUserAndRoles(params: {
 
   let activeRoleCodes = roleRows.filter((r) => r.isActive).map((r) => r.code);
 
-  // Only patelhet.0507@gmail.com is ever auto-assigned SUPER_ADMIN; all other new signups default to CRM.
   if (isSeededSuperAdmin && !activeRoleCodes.includes('SUPER_ADMIN')) {
     const [saRole] = await db.select({ id: roles.id }).from(roles).where(eq(roles.code, 'SUPER_ADMIN')).limit(1);
     if (saRole) {
@@ -297,6 +315,10 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
 
     next();
   } catch (error) {
+    if (error instanceof NotInvitedError) {
+      res.status(403).json({ error: { code: error.code, message: error.message } });
+      return;
+    }
     console.error('Authentication error:', error);
     res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Invalid or expired authentication token.' } });
   }

@@ -32,7 +32,7 @@ export const signInWithGoogle = () => signInWithPopup(auth, googleAuthProvider);
 export const signInWithEmail = (email: string, password: string) =>
   signInWithEmailAndPassword(auth, email.trim(), password);
 
-export async function signUpWithEmail(name: string, email: string, password: string) {
+export async function completeInvitedEmailSignUp(name: string, email: string, password: string) {
   const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
   if (name.trim()) {
     await updateProfile(cred.user, { displayName: name.trim() });

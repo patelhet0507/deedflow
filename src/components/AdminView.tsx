@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { RefreshCw, UserPlus, PenTool } from 'lucide-react';
+import { Mail, RefreshCw, UserPlus, PenTool } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import {
   ALLOWED_DELEGATION_MATRIX,
@@ -382,7 +382,7 @@ export function AdminView({
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">Add New Team Member</h2>
                 <p className="text-[11px] text-slate-500">
-                  Assign job roles and upload the employee’s e-signature. Optionally set a starting password so they can sign in right away.
+                  Assign job roles and upload the employee’s e-signature. A single-use, expiring login link is emailed automatically via SMTP.
                 </p>
               </div>
             </div>
@@ -409,11 +409,22 @@ export function AdminView({
                       esignDataUrl: newUserEsign,
                     }),
                   },
-                  `Added user "${newUserName.trim()}" (${newUserEmail.trim()}) with e-signature.`
+                  `Added user "${newUserName.trim()}" (${newUserEmail.trim()}).`
                 );
                 if (res) {
-                  if (res.note) {
-                    setBanner({ tone: 'info', message: `Added user "${newUserName.trim()}". ${res.note}` });
+                  const expiryText = res.inviteExpiresAt
+                    ? ` Link expires ${formatDateTime(res.inviteExpiresAt)}.`
+                    : '';
+                  if (res.inviteSent) {
+                    setBanner({
+                      tone: 'success',
+                      message: `Added "${newUserName.trim()}" and emailed a secure invite link to ${newUserEmail.trim()}.${expiryText}`,
+                    });
+                  } else if (res.inviteError) {
+                    setBanner({
+                      tone: 'info',
+                      message: `Added "${newUserName.trim()}" in DeedFlow, but the invite email was not sent: ${res.inviteError}`,
+                    });
                   }
                   setNewUserName('');
                   setNewUserEmail('');
@@ -457,7 +468,7 @@ export function AdminView({
                     <input
                       type="password"
                       minLength={6}
-                      placeholder="Leave blank if signing up later"
+                      placeholder="Leave blank — user sets it via invite link"
                       value={newUserPassword}
                       onChange={(e) => setNewUserPassword(e.target.value)}
                       className="w-full h-9 px-3 border border-slate-300 rounded-md bg-white"
@@ -602,25 +613,44 @@ export function AdminView({
                           <StatusText status={u.isActive ? 'Active' : 'Inactive'} />
                         </td>
                         <td className="py-3 px-4 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            disabled={busy || lockStatus}
-                            onClick={() =>
-                              callJson(
-                                `/api/v1/admin/users/${u.id}/status`,
-                                {
-                                  method: 'PATCH',
-                                  body: JSON.stringify({ isActive: !u.isActive }),
-                                },
-                                `${u.isActive ? 'Deactivated' : 'Activated'} ${u.name}.`
-                              )
-                            }
-                            className={`text-[11px] font-medium cursor-pointer disabled:opacity-40 ${
-                              u.isActive ? 'text-rose-700 hover:underline' : 'text-emerald-700 hover:underline'
-                            }`}
-                          >
-                            {lockStatus ? 'Protected' : u.isActive ? 'Deactivate' : 'Activate'}
-                          </button>
+                          <div className="inline-flex items-center gap-3">
+                            {u.isActive && !isSelf && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  callJson(
+                                    `/api/v1/admin/users/${u.id}/resend-invite`,
+                                    { method: 'POST' },
+                                    `Sent a fresh expiring invite link to ${u.email}.`
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1E3A5F] hover:underline cursor-pointer disabled:opacity-40"
+                              >
+                                <Mail className="w-3 h-3" />
+                                <span>Send Invite</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busy || lockStatus}
+                              onClick={() =>
+                                callJson(
+                                  `/api/v1/admin/users/${u.id}/status`,
+                                  {
+                                    method: 'PATCH',
+                                    body: JSON.stringify({ isActive: !u.isActive }),
+                                  },
+                                  `${u.isActive ? 'Deactivated' : 'Activated'} ${u.name}.`
+                                )
+                              }
+                              className={`text-[11px] font-medium cursor-pointer disabled:opacity-40 ${
+                                u.isActive ? 'text-rose-700 hover:underline' : 'text-emerald-700 hover:underline'
+                              }`}
+                            >
+                              {lockStatus ? 'Protected' : u.isActive ? 'Deactivate' : 'Activate'}
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
