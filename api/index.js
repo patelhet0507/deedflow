@@ -562,8 +562,13 @@ function resolveSslOption(connectionString) {
 }
 var createPool = () => {
   if (!global._postgresPool) {
-    const databaseUrl = process.env["DATABASE_URL"]?.trim();
+    const databaseUrl = (process.env["DATABASE_URL"] || process.env["POSTGRES_URL"] || process.env["POSTGRES_PRISMA_URL"] || process.env["DATABASE_URL_UNPOOLED"] || process.env["POSTGRES_URL_NON_POOLING"])?.trim();
     const maxConnections = process.env["VERCEL"] ? 3 : 10;
+    const host = process.env["SQL_HOST"] || process.env["PGHOST"];
+    const user = process.env["SQL_USER"] || process.env["PGUSER"] || process.env["POSTGRES_USER"];
+    const password = process.env["SQL_PASSWORD"] || process.env["PGPASSWORD"] || process.env["POSTGRES_PASSWORD"];
+    const database = process.env["SQL_DB_NAME"] || process.env["PGDATABASE"] || process.env["POSTGRES_DATABASE"];
+    const useSsl = Boolean(!process.env["SQL_HOST"] && process.env["PGHOST"]);
     global._postgresPool = databaseUrl ? new Pool({
       connectionString: databaseUrl,
       ssl: resolveSslOption(databaseUrl),
@@ -571,10 +576,11 @@ var createPool = () => {
       idleTimeoutMillis: 3e4,
       connectionTimeoutMillis: 15e3
     }) : new Pool({
-      host: process.env["SQL_HOST"],
-      user: process.env["SQL_USER"],
-      password: process.env["SQL_PASSWORD"],
-      database: process.env["SQL_DB_NAME"],
+      host,
+      user,
+      password,
+      database,
+      ...useSsl ? { ssl: { rejectUnauthorized: false } } : {},
       max: maxConnections,
       connectionTimeoutMillis: 15e3
     });
