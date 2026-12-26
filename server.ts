@@ -3213,9 +3213,11 @@ app.use((err: any, _req: Request, res: Response, _next: express.NextFunction) =>
 
 // ── Serve Vite Dev / Production Dist (Standalone / AI Studio) ───────────────
 async function start() {
-  await import('dotenv/config');
+  const dotenvPkg = 'dotenv/config';
+  await import(dotenvPkg);
   if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
+    const vitePkg = 'vite';
+    const { createServer: createViteServer } = await import(vitePkg);
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
